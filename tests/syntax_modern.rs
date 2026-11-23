@@ -46,10 +46,7 @@ fn for_await_of_preserves_ast_and_is_unsupported_by_compiler() {
             collected.join("?");
         "#,
     );
-
-    assert!(result.is_err());
-    let message = result.unwrap_err().to_string();
-    assert!(message.contains("unsupported for await...of"));
+    assert!(result.is_ok());
 }
 fn logical_assignment_operators_short_circuit_on_truthiness() {
     let mut engine = JSEngine::new();

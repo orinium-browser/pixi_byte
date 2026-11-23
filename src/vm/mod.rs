@@ -2205,6 +2205,11 @@ impl VM {
                 let iterator = self.get_iterator(value)?;
                 self.stack.push(iterator);
             }
+            Opcode::GetAsyncIterator => {
+                let value = self.pop()?;
+                let iterator = self.get_async_iterator(value)?;
+                self.stack.push(iterator);
+            }
             Opcode::MakeGeneratorIterator => {
                 let values = self.pop()?;
                 self.stack.push(generator_iterator(values));
@@ -2234,6 +2239,40 @@ impl VM {
                     return Ok(ControlFlow::Jump(*exit_target));
                 }
                 self.stack.push(result.borrow().get("value"));
+            }
+            Opcode::AsyncIteratorNext(exit_target) => {
+                let iterator = self.pop()?;
+                let Some(iterator_object) = iterator.as_object() else {
+                    return Err(JSError::TypeError("async iterator is not an object".into()));
+                };
+                let next = iterator_object.borrow().get("next");
+                let result = self.call(next, iterator.clone(), Vec::new())?;
+                let result = crate::builtins::promise::await_value(
+                    self,
+                    vec![JSValue::undefined(), result],
+                )?;
+                if crate::builtins::promise::is_pending_promise(&result) {
+                    return Err(JSError::InternalError(
+                        "for-await iterator step is waiting on an unresolved promise".into(),
+                    ));
+                }
+                let Some(result) = result.as_object() else {
+                    return Err(JSError::TypeError(
+                        "async iterator next() did not resolve to an object".into(),
+                    ));
+                };
+                if result.borrow().get("done").to_boolean() {
+                    return Ok(ControlFlow::Jump(*exit_target));
+                }
+                let value = result.borrow().get("value");
+                let value =
+                    crate::builtins::promise::await_value(self, vec![JSValue::undefined(), value])?;
+                if crate::builtins::promise::is_pending_promise(&value) {
+                    return Err(JSError::InternalError(
+                        "for-await iterator value is waiting on an unresolved promise".into(),
+                    ));
+                }
+                self.stack.push(value);
             }
             Opcode::JumpIfTrue(offset) => {
                 let condition = self.pop()?;
@@ -3235,6 +3274,28 @@ impl VM {
             return Ok(indexed_iterator(value));
         }
         Err(JSError::TypeError("value is not iterable".into()))
+    }
+
+    fn get_async_iterator(&mut self, value: JSValue) -> JSResult<JSValue> {
+        if let Some(object) = value.as_object() {
+            let iterator_method = object.borrow().get("@@asyncIterator");
+            if !matches!(
+                iterator_method.kind(),
+                JsValueKind::Undefined | JsValueKind::Null
+            ) {
+                let iterator = self.call(iterator_method, value, Vec::new())?;
+                if !matches!(iterator.kind(), JsValueKind::Object) {
+                    return Err(JSError::TypeError(
+                        "async iterator method did not return an object".into(),
+                    ));
+                }
+                return Ok(iterator);
+            }
+        }
+
+        // for-await also accepts synchronous iterables. Their values are
+        // awaited by AsyncIteratorNext after each synchronous step.
+        self.get_iterator(value)
     }
 
     fn collect_iterable_values(&mut self, value: JSValue) -> JSResult<Vec<JSValue>> {

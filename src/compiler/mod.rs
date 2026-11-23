@@ -98,7 +98,9 @@ pub enum Opcode {
     ObjectDefineSetter, // object literal setter; object remains on the stack
     Enumerate,          // for-in用の列挙可能なプロパティ名配列を生成
     GetIterator,
+    GetAsyncIterator,
     IteratorNext(usize),
+    AsyncIteratorNext(usize),
     MakeGeneratorIterator,
 
     // 関数操作
@@ -145,7 +147,8 @@ impl Opcode {
             | Self::JumpIfFalse(ref mut u)
             | Self::JumpIfTrue(ref mut u)
             | Self::JumpIfNotNullish(ref mut u)
-            | Self::IteratorNext(ref mut u) => {
+            | Self::IteratorNext(ref mut u)
+            | Self::AsyncIteratorNext(ref mut u) => {
                 *u = u.checked_add(offset).expect("jump target overflow")
             }
             Self::PushTry {
@@ -173,7 +176,8 @@ impl Opcode {
             | Self::JumpIfFalse(ref mut u)
             | Self::JumpIfTrue(ref mut u)
             | Self::JumpIfNotNullish(ref mut u)
-            | Self::IteratorNext(ref mut u) => {
+            | Self::IteratorNext(ref mut u)
+            | Self::AsyncIteratorNext(ref mut u) => {
                 *u = f(*u);
             }
             Self::PushTry {
@@ -842,17 +846,16 @@ impl Compiler {
                 body,
                 is_await,
             } => {
-                if is_await {
-                    return Err(JSError::InternalError(
-                        "unsupported for await...of".to_string(),
-                    ));
-                }
                 let loop_label = self.pending_loop_label.take();
                 let iterator = format!("__pixi_for_of_iterator_{}", self.next_temporary);
                 self.next_temporary += 1;
 
                 self.compile_expression(right)?;
-                self.chunk.emit(Opcode::GetIterator);
+                self.chunk.emit(if is_await {
+                    Opcode::GetAsyncIterator
+                } else {
+                    Opcode::GetIterator
+                });
                 let name = self.intern_name(&iterator)?;
                 self.chunk.emit(Opcode::DefineVar(name));
                 let lexical_binding = matches!(kind, Some(VarKind::Let | VarKind::Const));
@@ -862,7 +865,11 @@ impl Compiler {
                 let name = self.intern_name(&iterator)?;
                 self.chunk.emit(Opcode::LoadVar(name));
                 let exit_jump = self.chunk.code.len();
-                self.chunk.emit(Opcode::IteratorNext(usize::MAX));
+                self.chunk.emit(if is_await {
+                    Opcode::AsyncIteratorNext(usize::MAX)
+                } else {
+                    Opcode::IteratorNext(usize::MAX)
+                });
                 if lexical_binding {
                     self.chunk.emit(Opcode::EnterScope);
                 }

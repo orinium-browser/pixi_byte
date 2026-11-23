@@ -545,7 +545,7 @@ fn promise_catch(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     promise_then(vm, vec![promise, JSValue::undefined(), on_rejected])
 }
 
-fn await_value(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+pub(crate) fn await_value(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let value = args.get(1).cloned().unwrap_or(JSValue::undefined());
     let object = match value.as_object() {
         Some(o) => o,
@@ -579,6 +579,13 @@ fn await_value(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
         return Ok(resolved);
     }
     Ok(value)
+}
+
+pub(crate) fn is_pending_promise(value: &JSValue) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.borrow().has_own_property(STATE)
+            && object.borrow().get(STATE).as_string() == Some("pending")
+    })
 }
 
 fn promise_receiver(value: Option<&JSValue>) -> JSResult<Rc<RefCell<JSObject>>> {
