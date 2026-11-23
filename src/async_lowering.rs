@@ -157,6 +157,17 @@ fn lower_try_catch(body: &str, tokens: &[Token], byte_at: &[usize]) -> Option<St
         (try_at + 1..tokens.len()).find(|&i| matches!(tokens[i].kind, TokenKind::LeftBrace))?;
     let try_close = matching_brace(tokens, try_open)?;
 
+    // Moving a try body into a Promise callback changes the target of
+    // `break`/`continue` when the try statement is nested inside a loop. Keep
+    // such bodies in place so their abrupt completion remains in its original
+    // iteration context.
+    if tokens[try_open + 1..try_close]
+        .iter()
+        .any(|token| matches!(token.kind, TokenKind::Break | TokenKind::Continue))
+    {
+        return None;
+    }
+
     let mut cursor = try_close + 1;
     let mut catch: Option<(String, String)> = None;
     if matches!(tokens.get(cursor).map(|t| &t.kind), Some(TokenKind::Catch)) {
