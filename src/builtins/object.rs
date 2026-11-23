@@ -302,6 +302,17 @@ fn object_set_prototype_of(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResu
                     "Object.setPrototypeOf: prototype must be an object or null".to_string(),
                 ));
             };
+            // Prevent prototype cycles: ensure obj_ref is not reachable from prototype
+            let mut current = Some(prototype.clone());
+            while let Some(p) = current {
+                if Rc::ptr_eq(&p, &obj_ref) {
+                    return Err(JSError::TypeError(
+                        "Object.setPrototypeOf: setting prototype would create a cycle".to_string(),
+                    ));
+                }
+                current = p.borrow().get_prototype();
+            }
+
             obj_ref.borrow_mut().set_prototype(Some(prototype));
             Ok(obj)
         }
