@@ -137,7 +137,19 @@ fn parse_float(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
 
 fn number_to_string(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let value = receiver(&args, "toString")?;
-    let radix = args.get(1).map(JSValue::to_number).unwrap_or(10.0) as u32;
+    let radix = match args.get(1) {
+        None => 10,
+        Some(val) if val.is_undefined() => 10,
+        Some(val) => {
+            let num = val.to_number();
+            if num.is_nan() || num < 2.0 || num > 36.0 {
+                return Err(JSError::RangeError(
+                    "Number.toString radix must be between 2 and 36".to_string(),
+                ));
+            }
+            num as u32
+        }
+    };
     if !(2..=36).contains(&radix) {
         return Err(JSError::RangeError(
             "Number.toString radix must be between 2 and 36".to_string(),
