@@ -111,6 +111,14 @@ fn numbers_support_radix_to_string() {
         engine.eval("(35).toString(36)").unwrap(),
         JSValue::from_string("z".to_string())
     );
+    assert_eq!(
+        engine.eval("(42).toString(undefined)").unwrap(),
+        JSValue::from_string("42".to_string())
+    );
+    assert_eq!(
+        engine.eval("(42).toString()").unwrap(),
+        JSValue::from_string("42".to_string())
+    );
 }
 
 fn math_exposes_functions_used_by_react() {
