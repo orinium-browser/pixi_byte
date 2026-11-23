@@ -1162,7 +1162,8 @@ impl Compiler {
             | Opcode::JumpIfFalse(destination)
             | Opcode::JumpIfTrue(destination)
             | Opcode::JumpIfNotNullish(destination)
-            | Opcode::IteratorNext(destination) => *destination = target,
+            | Opcode::IteratorNext(destination)
+            | Opcode::AsyncIteratorNext(destination) => *destination = target,
             _ => unreachable!("attempted to patch a non-jump opcode"),
         }
     }
@@ -1625,9 +1626,16 @@ impl Compiler {
                 }
             }
             Expression::MetaProperty { meta, property } => {
-                return Err(JSError::InternalError(format!(
-                    "unsupported meta property: {meta:?}.{property}"
-                )));
+                if matches!(meta, crate::parser::MetaPropertyKind::NewTarget)
+                    && property == "target"
+                {
+                    let name = self.intern_name("__pixi_new_target")?;
+                    self.chunk.emit(Opcode::LoadVar(name));
+                } else {
+                    return Err(JSError::InternalError(format!(
+                        "unsupported meta property: {meta:?}.{property}"
+                    )));
+                }
             }
             Expression::Function {
                 name,
@@ -1654,6 +1662,7 @@ impl Compiler {
                     params: Rc::new(param_ids),
                     env: None,
                     lexical_this: None,
+                    lexical_new_target: None,
                     identity: 0,
                 });
                 let idx = self.chunk.add_constant(func_value);

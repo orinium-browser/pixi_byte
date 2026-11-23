@@ -300,6 +300,8 @@ pub struct ArrowFunctionData {
     pub env: Option<Rc<RefCell<Environment>>>,
     /// キャプチャされたレキシカル `this`。
     pub lexical_this: Option<JSValue>,
+    /// Captured lexical `new.target`.
+    pub lexical_new_target: Option<JSValue>,
     pub identity: u64,
 }
 

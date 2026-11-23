@@ -135,15 +135,7 @@ fn assert_internal_error_contains(err: JSError, needle: &str) {
 fn compiler_rejects_new_constructs_with_internal_errors() {
     assert_internal_error_contains(compile_error("with (obj) { 1; }"), "unsupported with");
     assert_internal_error_contains(compile_error("debugger;"), "unsupported debugger");
-    assert_internal_error_contains(
-        compile_error("function C(){ return new.target; }"),
-        "unsupported meta property",
-    );
     assert_internal_error_contains(compile_error("import.meta;"), "unsupported meta property");
-    assert_internal_error_contains(
-        compile_error("async function run(xs){ for await (const x of xs) {} }"),
-        "unsupported for await",
-    );
 }
 
 #[test]

@@ -271,6 +271,7 @@ impl VM {
         let global_frame = CallFrame::new(
             Environment::new(),
             JSValue::from_object(global_rc.clone()),
+            JSValue::undefined(),
             None,
         );
 
@@ -1839,6 +1840,7 @@ impl VM {
                             params: arrow_data.params.clone(),
                             env: Some(self.current_env()),
                             lexical_this: Some(self.current_frame().this.clone()),
+                            lexical_new_target: Some(self.current_frame().new_target.clone()),
                             identity: crate::value::jsvalue::next_function_identity(),
                         });
                         self.stack.push(func);
@@ -2325,11 +2327,13 @@ impl VM {
         &mut self,
         env: Environment,
         this: JSValue,
+        new_target: JSValue,
         func: Rc<BytecodeChunk>,
         function_name: Option<FunctionName>,
     ) -> JSResult<JSValue> {
         let old_stack = std::mem::take(&mut self.stack);
-        self.frames.push(CallFrame::new(env, this, function_name));
+        self.frames
+            .push(CallFrame::new(env, this, new_target, function_name));
         let result = self.execute(&func);
 
         if let Some(frame) = self.frames.pop() {
@@ -2570,6 +2574,7 @@ impl VM {
         mut args: Vec<JSValue>,
         constructor_name: Option<&str>,
     ) -> JSResult<JSValue> {
+        let new_target = constructor.clone();
         let mut constructor_target = constructor.clone();
         while let Some(bound) = constructor_target.as_bound_function() {
             let mut combined = bound.bound_args.clone();
@@ -2654,7 +2659,7 @@ impl VM {
             .or(direct_prototype)
             .or_else(|| Some(Rc::clone(&self.object_prototype)));
         let this = JSValue::from_object(Rc::new(RefCell::new(JSObject::with_prototype(prototype))));
-        let result = self.call(callable, this.clone(), args)?;
+        let result = self.call_with_new_target(callable, this.clone(), args, new_target)?;
         Ok(match result.kind() {
             JsValueKind::Object
             | JsValueKind::Function
@@ -2673,6 +2678,16 @@ impl VM {
         callee: JSValue,
         this: JSValue,
         args: Vec<JSValue>,
+    ) -> JSResult<JSValue> {
+        self.call_with_new_target(callee, this, args, JSValue::undefined())
+    }
+
+    fn call_with_new_target(
+        &mut self,
+        callee: JSValue,
+        this: JSValue,
+        args: Vec<JSValue>,
+        new_target: JSValue,
     ) -> JSResult<JSValue> {
         const MAX_CALL_DEPTH: usize = 256;
         if self.frames.len() >= MAX_CALL_DEPTH {
@@ -2704,7 +2719,12 @@ impl VM {
 
                 all.extend(args);
 
-                self.call(bound.target.as_ref().clone(), bound.bound_this.clone(), all)
+                self.call_with_new_target(
+                    bound.target.as_ref().clone(),
+                    bound.bound_this.clone(),
+                    all,
+                    new_target,
+                )
             }
 
             JsValueKind::NativeFunction => {
@@ -2738,9 +2758,10 @@ impl VM {
                     args,
                     *name,
                     chunk.uses_arguments,
+                    new_target.clone(),
                 )?;
 
-                self.with_call_frame(env, this, chunk.clone(), func_name)
+                self.with_call_frame(env, this, new_target, chunk.clone(), func_name)
             }
 
             JsValueKind::ArrowFunction => {
@@ -2749,6 +2770,7 @@ impl VM {
                     params,
                     env,
                     lexical_this,
+                    lexical_new_target,
                     identity: _,
                 } = callee.as_arrow_function().unwrap();
                 let env = self.create_function_env(
@@ -2759,9 +2781,18 @@ impl VM {
                     args,
                     None,
                     false,
+                    lexical_new_target
+                        .clone()
+                        .unwrap_or_else(|| new_target.clone()),
                 )?;
                 let this = lexical_this.clone().unwrap_or(this);
-                self.with_call_frame(env, this, chunk.clone(), None)
+                self.with_call_frame(
+                    env,
+                    this,
+                    lexical_new_target.clone().unwrap_or(new_target),
+                    chunk.clone(),
+                    None,
+                )
             }
 
             JsValueKind::Object => {
@@ -2784,7 +2815,7 @@ impl VM {
                         object.borrow().keys(),
                     )));
                 }
-                self.call(callable, this, args)
+                self.call_with_new_target(callable, this, args, new_target)
             }
 
             _ => {
@@ -2812,10 +2843,16 @@ impl VM {
         mut args: Vec<JSValue>,
         name: Option<NameId>,
         bind_arguments: bool,
+        new_target: JSValue,
     ) -> JSResult<Environment> {
         let outer = captured_env.unwrap_or_else(|| self.current_env());
 
         let env = Environment::with_outer(outer);
+
+        // The compiler resolves `new.target` through this private lexical
+        // binding; arrow functions receive the value captured at creation.
+        let id = chunk.intern.borrow_mut().intern("__pixi_new_target")?;
+        env.define(id, new_target);
 
         if let Some(name_id) = name {
             env.define(name_id, func);
