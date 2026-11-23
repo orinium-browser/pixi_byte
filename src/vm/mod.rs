@@ -1349,9 +1349,22 @@ impl VM {
                         let object = self.user_function_object(&obj);
                         if let Some(object) = object {
                             let descriptor = object.borrow().get_property_descriptor(key_str);
-                            if let Some(getter) = descriptor.and_then(|property| property.getter) {
-                                let value = self.call(getter, obj.clone(), Vec::new())?;
-                                self.stack.push(value);
+                            if let Some(prop) = &descriptor {
+                                if let Some(getter) = prop.getter.clone() {
+                                    let value = self.call(getter, obj.clone(), Vec::new())?;
+                                    self.stack.push(value);
+                                } else {
+                                    self.stack.push(prop.value.clone());
+                                }
+                            } else if let Some(prop) =
+                                inherited_property_descriptor(&object, key_str)
+                            {
+                                if let Some(getter) = prop.getter {
+                                    let value = self.call(getter, obj.clone(), Vec::new())?;
+                                    self.stack.push(value);
+                                } else {
+                                    self.stack.push(prop.value);
+                                }
                             } else {
                                 let value = object.borrow().get(key_str);
                                 self.stack.push(value);
@@ -2443,10 +2456,29 @@ impl VM {
             JsValueKind::Function
             | JsValueKind::ArrowFunction
             | JsValueKind::BoundFunction
-            | JsValueKind::NativeFunction => Ok(self
-                .user_function_object(object)
-                .map(|properties| properties.borrow().get(key))
-                .unwrap_or_else(|| self.function_prototype.borrow().get(key))),
+            | JsValueKind::NativeFunction => {
+                if let Some(object_rc) = self.user_function_object(object) {
+                    if let Some(descriptor) = object_rc.borrow().get_property_descriptor(key) {
+                        if let Some(getter) = descriptor.getter {
+                            return self.call(getter, object.clone(), Vec::new());
+                        } else {
+                            return Ok(descriptor.value);
+                        }
+                    } else if let Some(prop) = inherited_property_descriptor(&object_rc, key) {
+                        if let Some(getter) = prop.getter {
+                            return self.call(getter, object.clone(), Vec::new());
+                        } else {
+                            return Ok(prop.value);
+                        }
+                    } else {
+                        let val = object_rc.borrow().get(key);
+                        if !val.is_undefined() {
+                            return Ok(val);
+                        }
+                    }
+                }
+                Ok(self.function_prototype.borrow().get(key))
+            }
             JsValueKind::String => Ok(self.string_prototype.borrow().get(key)),
             JsValueKind::Number => Ok(self.number_prototype.borrow().get(key)),
             _ => Ok(JSValue::undefined()),
