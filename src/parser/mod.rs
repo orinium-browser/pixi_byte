@@ -450,7 +450,9 @@ impl Parser {
                 Ok(Statement::Continue(label))
             }
             TokenKind::Import => {
-                if matches!(self.next.kind, TokenKind::Dot) {
+                if matches!(self.next.kind, TokenKind::Dot)
+                    || matches!(self.next.kind, TokenKind::LeftParen)
+                {
                     let expr = self.parse_expression()?;
                     self.consume_semicolon()?;
                     Ok(Statement::Expression(expr))
@@ -1806,19 +1808,30 @@ impl Parser {
                 Ok(Expression::Super)
             }
             TokenKind::Import => {
-                self.advance()?;
-                self.expect(&TokenKind::Dot, "Expected '.' after 'import'")?;
-                let property = self.expect_identifier_name("Expected 'meta' after 'import.'")?;
-                if property != "meta" {
-                    return Err(JSError::SyntaxError(
-                        "Expected 'meta' after 'import.'".to_string(),
+                self.advance()?; // consume 'import'
+                if self.check(&TokenKind::Dot) {
+                    self.advance()?; // consume '.'
+                    let property = self.expect_identifier_name("Expected 'meta' after 'import.'")?;
+                    if property != "meta" {
+                        return Err(JSError::SyntaxError(
+                            "Expected 'meta' after 'import.'".to_string(),
+                            self.current().span,
+                        ));
+                    }
+                    Ok(Expression::MetaProperty {
+                        meta: MetaPropertyKind::ImportMeta,
+                        property,
+                    })
+                } else if self.check(&TokenKind::LeftParen) {
+                    // Dynamic import: import(...) — return identifier so
+                    // parse_postfix can handle the (args) as a Call expression.
+                    Ok(Expression::Identifier("import".to_string()))
+                } else {
+                    Err(JSError::SyntaxError(
+                        "Expected '.' or '(' after 'import'".to_string(),
                         self.current().span,
-                    ));
+                    ))
                 }
-                Ok(Expression::MetaProperty {
-                    meta: MetaPropertyKind::ImportMeta,
-                    property,
-                })
             }
             TokenKind::Identifier(s) => {
                 let s = s.clone();

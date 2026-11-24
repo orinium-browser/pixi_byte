@@ -85,7 +85,7 @@ fn promise_reject(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     Ok(JSValue::undefined())
 }
 
-fn promise_resolve_static(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+pub(crate) fn promise_resolve_static(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let value = args.get(1).cloned().unwrap_or(JSValue::undefined());
     if let Some(object) = value.as_object()
         && object.borrow().has_own_property(STATE)

@@ -2167,6 +2167,26 @@ impl VM {
                 self.stack.push(result);
             }
 
+            // 動的インポート: import(specifier) -> 解決済みPromise（空モジュール）をプッシュ
+            Opcode::DynamicImport(_arg_count) => {
+                let _specifier = self.pop()?;
+                // 空モジュールオブジェクトで解決済みPromiseを作成
+                let object_proto = self
+                    .global_object
+                    .borrow()
+                    .get("Object")
+                    .as_object()
+                    .and_then(|ctor| ctor.borrow().get("prototype").as_object());
+                let empty_module = JSValue::from_object(Rc::new(RefCell::new(
+                    crate::value::jsobject::JSObject::with_prototype(object_proto),
+                )));
+                let promise = crate::builtins::promise::promise_resolve_static(
+                    self,
+                    vec![JSValue::undefined(), empty_module],
+                )?;
+                self.stack.push(promise);
+            }
+
             // その他
             Opcode::Typeof => {
                 let value = self.pop()?;

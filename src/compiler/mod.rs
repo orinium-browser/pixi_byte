@@ -118,6 +118,9 @@ pub enum Opcode {
     Construct(usize, Option<String>), // コンストラクタ呼び出し（引数個数、診断用の名前）
     ConstructArray(Option<String>), // コンストラクタ呼び出し（展開済み引数配列） - スタック: ..., func, args
 
+    /// 動的インポート: `import(specifier)` - スタック: ..., specifier
+    DynamicImport(usize),
+
     // 制御フロー
     Jump(usize),        // 無条件ジャンプ
     JumpIfFalse(usize), // false の場合ジャンプ
@@ -1797,6 +1800,14 @@ impl Compiler {
                         self.chunk.emit(Opcode::CallMethod(args.len()));
                     }
                 } else {
+                    // 動的インポート: import(specifier)
+                    if matches!(&*callee, Expression::Identifier(name) if name == "import") {
+                        for arg in &args {
+                            self.compile_expression(arg.clone())?;
+                        }
+                        self.chunk.emit(Opcode::DynamicImport(args.len()));
+                        return Ok(());
+                    }
                     // 通常の関数呼び出し
                     let callee_name = match &*callee {
                         Expression::Identifier(name) => Some(name.clone()),
