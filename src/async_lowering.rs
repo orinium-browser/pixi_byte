@@ -26,9 +26,49 @@ pub(crate) fn lower_async_await(source: &str) -> String {
             index += 1;
             continue;
         }
-        let Some(open) =
-            (index + 2..tokens.len()).find(|&i| matches!(tokens[i].kind, TokenKind::LeftBrace))
-        else {
+        // Find the function body `{`, skipping the parameter list `( ... )`
+        // so destructuring parameters like `async function f({a, b}) {}` don't
+        // cause us to mistake the parameter brace for the body brace.
+        let mut open: Option<usize> = None;
+        let mut i = index + 2;
+        while i < tokens.len() {
+            match tokens[i].kind {
+                TokenKind::LeftParen => {
+                    // Scan to the matching `)`, then take the next `{` as the body.
+                    let mut depth = 1usize;
+                    let mut j = i + 1;
+                    while j < tokens.len() && depth > 0 {
+                        match tokens[j].kind {
+                            TokenKind::LeftParen => depth += 1,
+                            TokenKind::RightParen => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    let mut k = j + 1;
+                                    while k < tokens.len() {
+                                        if matches!(tokens[k].kind, TokenKind::LeftBrace) {
+                                            open = Some(k);
+                                            break;
+                                        }
+                                        k += 1;
+                                    }
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        j += 1;
+                    }
+                    break;
+                }
+                TokenKind::LeftBrace => {
+                    open = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let Some(open) = open else {
             break;
         };
         let mut depth = 1usize;
