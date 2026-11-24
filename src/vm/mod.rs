@@ -2802,7 +2802,7 @@ impl VM {
         self.call_with_new_target(callee, this, args, JSValue::undefined())
     }
 
-    fn call_with_new_target(
+    pub fn call_with_new_target(
         &mut self,
         callee: JSValue,
         this: JSValue,

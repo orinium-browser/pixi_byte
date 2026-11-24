@@ -2353,6 +2353,8 @@ impl Parser {
             TokenKind::In => "in",
             TokenKind::Of => "of",
             TokenKind::Instanceof => "instanceof",
+            TokenKind::With => "with",
+            TokenKind::Debugger => "debugger",
             _ => {
                 return Err(JSError::SyntaxError(
                     format!("{}: found {}", message, self.current().kind),
