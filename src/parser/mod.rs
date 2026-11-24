@@ -167,6 +167,7 @@ pub enum Expression {
     This,
     Super,
     ArrayLiteral(Vec<Expression>),
+    Hole,
     TemplateObject {
         cooked: Vec<String>,
         raw: Vec<String>,
@@ -1938,8 +1939,7 @@ impl Parser {
         while !self.check(&TokenKind::RightBracket) && !self.is_at_end() {
             // Support empty slots: [1,,3]
             if self.eat(&TokenKind::Comma)? {
-                elements.push(Expression::Literal(Literal::Undefined));
-
+                elements.push(Expression::Hole);
                 continue;
             }
 

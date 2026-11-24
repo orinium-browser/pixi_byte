@@ -84,6 +84,7 @@ pub enum Opcode {
     DeleteProperty,     // delete obj[key] - スタックから key, obj をポップ
     ArrayPush,          // arr.push(value) - スタックから index, value をポップ、arr は残る
     ArrayAppend,
+    ArrayAppendHole,    // 配列の長さを1増やすが、要素は設定しない（スパース配列の空スロット用）
     ArrayExtend,
     ObjectSetProperty, // obj[key] = value - スタックから key, value をポップ、obj は残る
     ObjectSpread,      // source の列挙可能なown propertyをobjectへコピー
@@ -1511,6 +1512,10 @@ impl Compiler {
                             self.compile_expression(*value)?;
                             self.chunk.emit(Opcode::ArrayExtend);
                         }
+                        Expression::Hole => {
+                            // スパース配列の空スロット：長さだけ増やし、要素は設定しない
+                            self.chunk.emit(Opcode::ArrayAppendHole);
+                        }
                         value => {
                             self.compile_expression(value)?;
                             self.chunk.emit(Opcode::ArrayAppend);
@@ -1948,6 +1953,7 @@ impl Compiler {
                     "spread expression is not valid in this position".to_string(),
                 ));
             }
+            Expression::Hole => {}
         }
         Ok(())
     }
@@ -2505,7 +2511,7 @@ fn assignment_binding_pattern(expression: Expression) -> JSResult<BindingPattern
             .into_iter()
             .map(|item| match item {
                 // An elision (`[a, , b] = list`) binds nothing.
-                Expression::Literal(Literal::Undefined) => Ok(None),
+                Expression::Literal(Literal::Undefined) | Expression::Hole => Ok(None),
                 Expression::Spread(value) => Ok(Some(BindingPattern::Rest(Box::new(
                     assignment_binding_pattern(*value)?,
                 )))),
@@ -2692,7 +2698,8 @@ fn expression_references_arguments(expression: &Expression) -> bool {
         Expression::Literal(_)
         | Expression::This
         | Expression::Super
-        | Expression::MetaProperty { .. } => false,
+        | Expression::MetaProperty { .. }
+        | Expression::Hole => false,
         Expression::Binary { left, right, .. } | Expression::Assignment { left, right, .. } => {
             expression_references_arguments(left) || expression_references_arguments(right)
         }

@@ -1697,6 +1697,19 @@ impl VM {
                 );
                 self.stack.push(array);
             }
+            Opcode::ArrayAppendHole => {
+                let array = self.pop()?;
+                let JsValueKind::Object = &array.kind() else {
+                    return Err(JSError::TypeError("ArrayAppendHole: not an array".to_string()));
+                };
+                let array_ref = array.as_object().unwrap();
+                let index = array_ref.borrow().get("length").to_number() as usize;
+                array_ref.borrow_mut().set(
+                    "length".to_string(),
+                    JSValue::from_number((index + 1) as f64),
+                );
+                self.stack.push(array);
+            }
             Opcode::ArrayExtend => {
                 let iterable = self.pop()?;
                 let array = self.pop()?;

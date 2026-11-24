@@ -399,6 +399,10 @@ impl Expression {
                 println!("{prefix}{branch}Super");
             }
 
+            Expression::Hole => {
+                println!("{prefix}{branch}Hole");
+            }
+
             Expression::ArrayLiteral(items) => {
                 println!("{prefix}{branch}Array");
 
