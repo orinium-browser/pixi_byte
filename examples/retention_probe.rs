@@ -260,7 +260,7 @@ fn main() {
         report("baseline", &engine);
         let chunk = engine.compile(source).expect("scenario must compile");
         for round in 1..=rounds {
-            engine.execute(&chunk).expect("scenario must run");
+            engine.execute(&chunk, None).expect("scenario must run");
             engine.run_jobs().expect("jobs must run");
             report(&format!("round {round}"), &engine);
         }

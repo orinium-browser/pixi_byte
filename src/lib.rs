@@ -81,9 +81,10 @@ impl JSEngine {
         self.vm.last_error_fn = None;
         self.vm.last_error_stack.clear();
         self.vm.last_error_variables.clear();
+        self.vm.current_pc = 0;
         let lowered_source = async_lowering::lower_async_await(source);
         let bytecode = self.compile_with_options(&lowered_source, options)?;
-        self.execute(&bytecode)
+        self.execute(&bytecode, None)
     }
 
     /// JavaScriptコードを評価
@@ -126,8 +127,15 @@ impl JSEngine {
     }
 
     /// コンパイル済みバイトコードを現在の VM 状態で実行します。
-    pub fn execute(&mut self, bytecode: &compiler::BytecodeChunk) -> JSResult<JSValue> {
-        self.vm.execute(bytecode)
+    ///
+    /// `resume_pc` が `Some(pc)` の場合、そのプログラムカウンタから実行を再開します（yield 後の復帰用）。
+    /// `None` の場合は先頭から実行します。
+    pub fn execute(
+        &mut self,
+        bytecode: &compiler::BytecodeChunk,
+        resume_pc: Option<u64>,
+    ) -> JSResult<JSValue> {
+        self.vm.execute(bytecode, resume_pc.map(|p| p as usize))
     }
 
     pub fn global_mut(
@@ -142,6 +150,11 @@ impl JSEngine {
     /// state from outside a native-function call.
     pub fn vm(&self) -> &vm::VM {
         &self.vm
+    }
+
+    /// Mutable access to the underlying VM.
+    pub fn vm_mut(&mut self) -> &mut vm::VM {
+        &mut self.vm
     }
 
     /// Sets the host data.

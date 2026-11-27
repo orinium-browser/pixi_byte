@@ -62,7 +62,7 @@ const CHAR_BLOCK_BUDGET: u64 = 50_000;
 fn run(source: &str, expected: &str) {
     let mut engine = JSEngine::new();
     let chunk = engine.compile(source).expect("workload must compile");
-    let result = engine.execute(&chunk).expect("workload must run");
+    let result = engine.execute(&chunk, None).expect("workload must run");
     assert_eq!(result.to_string(), expected, "workload result mismatch");
 }
 

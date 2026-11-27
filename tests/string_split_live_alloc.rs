@@ -87,7 +87,7 @@ fn plateau_chart(label: &str, source: &str) {
     eprintln!("[dhat] {label}");
     let mut samples: Vec<(usize, usize)> = Vec::new();
     for i in 0..=ITERATIONS {
-        let result = engine.execute(&chunk).expect("workload must run");
+        let result = engine.execute(&chunk, None).expect("workload must run");
         // result はここで drop される（配列と StrSlice の Rc が解放される）。
         drop(result);
         if i % SAMPLE_EVERY == 0 {

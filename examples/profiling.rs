@@ -40,7 +40,7 @@ fn main() {
 
     let mut engine = JSEngine::new();
     let chunk = engine.compile(source).expect("workload must compile");
-    let result = engine.execute(&chunk).expect("workload must run");
+    let result = engine.execute(&chunk, None).expect("workload must run");
 
     #[cfg(feature = "dhat-heap")]
     {

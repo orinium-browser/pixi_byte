@@ -118,7 +118,7 @@ fn closure_scopes_and_settled_reactions_are_reclaimed() {
     let mut samples = Vec::new();
     for round in 0..ROUNDS {
         engine
-            .execute(&unit)
+            .execute(&unit, None)
             .expect("closure workload unit must run");
         engine.run_jobs().expect("jobs must run");
         let sample = measure(&mut engine);
@@ -182,7 +182,7 @@ fn closure_scopes_and_settled_reactions_are_reclaimed() {
         .compile(&settled_promise_reactions())
         .expect("reaction workload must compile");
     engine
-        .execute(&reactions)
+        .execute(&reactions, None)
         .expect("reaction workload must run");
     // One drain stops after its batch cap; keep going until the queue is empty.
     for _ in 0..64 {

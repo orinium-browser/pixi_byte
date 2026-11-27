@@ -489,7 +489,7 @@ fn getter_receives_this() {
     chunk.emit(pixi_byte::compiler::Opcode::GetProperty);
     chunk.emit(pixi_byte::compiler::Opcode::Return);
 
-    let res = vm.execute(&chunk).unwrap();
+    let res = vm.execute(&chunk, None).unwrap();
     match res.as_string() {
         Some(s) => assert_eq!(s, "hello"),
         _ => panic!("getter did not return expected string"),
@@ -558,7 +558,7 @@ fn setter_updates_internal_state() {
     chunk.emit(pixi_byte::compiler::Opcode::SetProperty);
     chunk.emit(pixi_byte::compiler::Opcode::Return);
 
-    let _ = vm.execute(&chunk).unwrap();
+    let _ = vm.execute(&chunk, None).unwrap();
 
     // internal property 'v' should be set to 42
     let v = target_rc.borrow().get("v");
@@ -623,7 +623,7 @@ fn host_property_hooks_handle_missing_properties() {
     write.emit(pixi_byte::compiler::Opcode::LoadConst(value));
     write.emit(pixi_byte::compiler::Opcode::SetProperty);
     write.emit(pixi_byte::compiler::Opcode::Return);
-    vm.execute(&write).unwrap();
+    vm.execute(&write, None).unwrap();
 
     assert_eq!(
         target.borrow().get("observed_key").to_string(),
@@ -639,7 +639,7 @@ fn host_property_hooks_handle_missing_properties() {
     read.emit(pixi_byte::compiler::Opcode::GetProperty);
     read.emit(pixi_byte::compiler::Opcode::Return);
 
-    assert_eq!(vm.execute(&read).unwrap().to_string(), "read:color");
+    assert_eq!(vm.execute(&read, None).unwrap().to_string(), "read:color");
 }
 
 fn method_call_resolves_an_accessor_getter() {

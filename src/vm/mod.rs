@@ -201,6 +201,9 @@ pub struct VM {
     /// and cannot capture closures, so host state (e.g. the DOM tree) is accessed
     /// from native functions through this slot via `downcast_ref`.
     pub host: Option<Rc<RefCell<dyn Any>>>,
+    /// 現在の [[Construct]] 操作における newTarget。
+    /// ネイティブコンストラクタから `vm.current_new_target()` で読み取る。
+    construct_new_target: JSValue,
     jobs: VecDeque<Job>,
 }
 
@@ -292,6 +295,7 @@ impl VM {
             callable_object_sweep_at: CALLABLE_OBJECT_SWEEP_FLOOR,
             native_arg_count: None,
             host: None,
+            construct_new_target: JSValue::undefined(),
             jobs: VecDeque::new(),
         }
     }
@@ -670,12 +674,17 @@ impl VM {
         &self.last_error_variables
     }
 
-    pub fn execute(&mut self, chunk: &BytecodeChunk) -> JSResult<JSValue> {
+    pub fn execute(
+        &mut self,
+        chunk: &BytecodeChunk,
+        resume_pc: Option<usize>,
+    ) -> JSResult<JSValue> {
         self.last_error_pc = None;
         self.last_error_fn = None;
         self.last_error_stack.clear();
         self.last_error_variables.clear();
-        let mut pc = 0; // プログラムカウンタ
+        // resume_pc が Some の場合はそのプログラムカウンタから、None の場合は先頭から実行する。
+        let mut pc = resume_pc.unwrap_or(0);
         let mut vm_code: Vec<VMInst> = chunk.code.iter().map(VMInst::from_opcode).collect();
         crate::vm::optimize::optimize(&mut vm_code);
         let mut handlers = Vec::new();
@@ -2454,7 +2463,10 @@ impl VM {
         let old_stack = std::mem::take(&mut self.stack);
         self.frames
             .push(CallFrame::new(env, this, new_target, function_name));
-        let result = self.execute(&func);
+        // 各関数呼び出しは自身のバイトコード先頭から実行を開始するため、
+        // 呼び出し元の execute ループで残っていた current_pc をリセットする。
+        self.current_pc = 0;
+        let result = self.execute(&func, None);
 
         if let Some(frame) = self.frames.pop() {
             let env = frame.env.clone();
@@ -2469,12 +2481,17 @@ impl VM {
     }
 
     /// 現在の CallFrame を返す
-    fn current_frame(&self) -> &CallFrame {
+    pub(crate) fn current_frame(&self) -> &CallFrame {
         self.frames.last().expect("no call frame")
     }
 
     fn current_frame_mut(&mut self) -> &mut CallFrame {
         self.frames.last_mut().expect("no call frame")
+    }
+
+    /// 現在の [[Construct]] newTarget を返す（ネイティブコンストラクタ用）。
+    pub fn current_new_target(&self) -> JSValue {
+        self.construct_new_target.clone()
     }
 
     /// 現在の Environment を返す
@@ -2779,6 +2796,7 @@ impl VM {
             .or(direct_prototype)
             .or_else(|| Some(Rc::clone(&self.object_prototype)));
         let this = JSValue::from_object(Rc::new(RefCell::new(JSObject::with_prototype(prototype))));
+        self.construct_new_target = new_target.clone();
         let result = self.call_with_new_target(callable, this.clone(), args, new_target)?;
         Ok(match result.kind() {
             JsValueKind::Object

@@ -66,7 +66,7 @@ struct Delta {
 
 fn run(engine: &mut JSEngine, source: &str) -> pixi_byte::JSValue {
     let chunk = engine.compile(source).expect("workload must compile");
-    engine.execute(&chunk).expect("workload must run")
+    engine.execute(&chunk, None).expect("workload must run")
 }
 
 /// Executes one round and reports the live heap afterwards.
