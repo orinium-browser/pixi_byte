@@ -137,9 +137,15 @@ fn read_value(data: &[u8], offset: usize, ty: TypedArrayType) -> f64 {
         TypedArrayType::Uint8Clamped => bytes[0] as f64,
         TypedArrayType::Int16 => i16::from_le_bytes([bytes[0], bytes[1]]) as f64,
         TypedArrayType::Uint16 => u16::from_le_bytes([bytes[0], bytes[1]]) as f64,
-        TypedArrayType::Int32 => i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64,
-        TypedArrayType::Uint32 => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64,
-        TypedArrayType::Float32 => f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64,
+        TypedArrayType::Int32 => {
+            i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64
+        }
+        TypedArrayType::Uint32 => {
+            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64
+        }
+        TypedArrayType::Float32 => {
+            f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as f64
+        }
         TypedArrayType::Float64 => f64::from_le_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
         ]),
@@ -216,25 +222,28 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
         .ok_or_else(|| JSError::TypeError("TypedArray constructor: invalid this".to_string()))?;
 
     // newTarget からタイプを決定（サブクラス対応）
-    let ty = new_target.as_object().and_then(|obj| {
-        let borrowed = obj.borrow();
-        borrowed.get(TA_TYPE).as_string().and_then(|s| match s {
-            "Int8" => Some(TypedArrayType::Int8),
-            "Uint8" => Some(TypedArrayType::Uint8),
-            "Uint8Clamped" => Some(TypedArrayType::Uint8Clamped),
-            "Int16" => Some(TypedArrayType::Int16),
-            "Uint16" => Some(TypedArrayType::Uint16),
-            "Int32" => Some(TypedArrayType::Int32),
-            "Uint32" => Some(TypedArrayType::Uint32),
-            "Float32" => Some(TypedArrayType::Float32),
-            "Float64" => Some(TypedArrayType::Float64),
-            "BigInt64" => Some(TypedArrayType::BigInt64),
-            "BigUint64" => Some(TypedArrayType::BigUint64),
-            _ => None,
+    let ty = new_target
+        .as_object()
+        .and_then(|obj| {
+            let borrowed = obj.borrow();
+            borrowed.get(TA_TYPE).as_string().and_then(|s| match s {
+                "Int8" => Some(TypedArrayType::Int8),
+                "Uint8" => Some(TypedArrayType::Uint8),
+                "Uint8Clamped" => Some(TypedArrayType::Uint8Clamped),
+                "Int16" => Some(TypedArrayType::Int16),
+                "Uint16" => Some(TypedArrayType::Uint16),
+                "Int32" => Some(TypedArrayType::Int32),
+                "Uint32" => Some(TypedArrayType::Uint32),
+                "Float32" => Some(TypedArrayType::Float32),
+                "Float64" => Some(TypedArrayType::Float64),
+                "BigInt64" => Some(TypedArrayType::BigInt64),
+                "BigUint64" => Some(TypedArrayType::BigUint64),
+                _ => None,
+            })
         })
-    }).ok_or_else(|| {
-        JSError::TypeError("TypedArray constructor: unknown typed array type".to_string())
-    })?;
+        .ok_or_else(|| {
+            JSError::TypeError("TypedArray constructor: unknown typed array type".to_string())
+        })?;
 
     let element_size = ty.element_size();
     let this_obj = this_object; // Rc<RefCell<JSObject>>
@@ -257,9 +266,7 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
             let element_count = if length_val.is_undefined() {
                 let buffer_len = arg_obj.borrow().binary_data_len();
                 if byte_offset > buffer_len {
-                    return Err(JSError::RangeError(
-                        "Invalid byte offset".to_string(),
-                    ));
+                    return Err(JSError::RangeError("Invalid byte offset".to_string()));
                 }
                 (buffer_len - byte_offset) / element_size
             } else {
@@ -273,19 +280,31 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
                 ));
             }
 
-            this_obj.borrow_mut().set(TA_BUFFER.to_string(), arg1.clone());
-            this_obj.borrow_mut().set(TA_BYTE_OFFSET.to_string(), JSValue::from_number(byte_offset as f64));
             this_obj
                 .borrow_mut()
-                .set(TA_BYTE_OFFSET_INTERNAL.to_string(), JSValue::from_number(byte_offset as f64));
+                .set(TA_BUFFER.to_string(), arg1.clone());
+            this_obj.borrow_mut().set(
+                TA_BYTE_OFFSET.to_string(),
+                JSValue::from_number(byte_offset as f64),
+            );
+            this_obj.borrow_mut().set(
+                TA_BYTE_OFFSET_INTERNAL.to_string(),
+                JSValue::from_number(byte_offset as f64),
+            );
+            this_obj.borrow_mut().set(
+                TA_BYTE_LENGTH.to_string(),
+                JSValue::from_number((element_count * element_size) as f64),
+            );
+            this_obj.borrow_mut().set(
+                TA_LENGTH.to_string(),
+                JSValue::from_number(element_count as f64),
+            );
             this_obj
                 .borrow_mut()
-                .set(TA_BYTE_LENGTH.to_string(), JSValue::from_number((element_count * element_size) as f64));
+                .set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
             this_obj
                 .borrow_mut()
-                .set(TA_LENGTH.to_string(), JSValue::from_number(element_count as f64));
-            this_obj.borrow_mut().set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
-            this_obj.borrow_mut().set(TA_DATA_OWNER.to_string(), arg1.clone());
+                .set(TA_DATA_OWNER.to_string(), arg1.clone());
         } else if arg_obj.borrow().get(TA_TYPE).is_undefined() == false {
             // new TypedArray(typedArray) - 他のタイプド配列からコピー
             let src_type = ta_get_type(&arg_obj)?;
@@ -305,21 +324,30 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
             }
 
             this_obj.borrow_mut().set_binary_data(new_data);
-            this_obj.borrow_mut().set(TA_BUFFER.to_string(), JSValue::undefined());
+            this_obj
+                .borrow_mut()
+                .set(TA_BUFFER.to_string(), JSValue::undefined());
             this_obj
                 .borrow_mut()
                 .set(TA_BYTE_OFFSET.to_string(), JSValue::from_number(0.0));
-            this_obj
-                .borrow_mut()
-                .set(TA_BYTE_OFFSET_INTERNAL.to_string(), JSValue::from_number(0.0));
-            this_obj
-                .borrow_mut()
-                .set(TA_BYTE_LENGTH.to_string(), JSValue::from_number((src_len * element_size) as f64));
+            this_obj.borrow_mut().set(
+                TA_BYTE_OFFSET_INTERNAL.to_string(),
+                JSValue::from_number(0.0),
+            );
+            this_obj.borrow_mut().set(
+                TA_BYTE_LENGTH.to_string(),
+                JSValue::from_number((src_len * element_size) as f64),
+            );
             this_obj
                 .borrow_mut()
                 .set(TA_LENGTH.to_string(), JSValue::from_number(src_len as f64));
-            this_obj.borrow_mut().set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
-            this_obj.borrow_mut().set(TA_DATA_OWNER.to_string(), JSValue::from_object(Rc::clone(&this_obj)));
+            this_obj
+                .borrow_mut()
+                .set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
+            this_obj.borrow_mut().set(
+                TA_DATA_OWNER.to_string(),
+                JSValue::from_object(Rc::clone(&this_obj)),
+            );
         } else {
             // new TypedArray(iterable / arrayLike)
             // 反復可能または配列風オブジェクトから要素を読み取る
@@ -341,21 +369,31 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
             }
 
             this_obj.borrow_mut().set_binary_data(new_data);
-            this_obj.borrow_mut().set(TA_BUFFER.to_string(), JSValue::undefined());
+            this_obj
+                .borrow_mut()
+                .set(TA_BUFFER.to_string(), JSValue::undefined());
             this_obj
                 .borrow_mut()
                 .set(TA_BYTE_OFFSET.to_string(), JSValue::from_number(0.0));
+            this_obj.borrow_mut().set(
+                TA_BYTE_OFFSET_INTERNAL.to_string(),
+                JSValue::from_number(0.0),
+            );
+            this_obj.borrow_mut().set(
+                TA_BYTE_LENGTH.to_string(),
+                JSValue::from_number((values.len() * element_size) as f64),
+            );
+            this_obj.borrow_mut().set(
+                TA_LENGTH.to_string(),
+                JSValue::from_number(values.len() as f64),
+            );
             this_obj
                 .borrow_mut()
-                .set(TA_BYTE_OFFSET_INTERNAL.to_string(), JSValue::from_number(0.0));
-            this_obj
-                .borrow_mut()
-                .set(TA_BYTE_LENGTH.to_string(), JSValue::from_number((values.len() * element_size) as f64));
-            this_obj
-                .borrow_mut()
-                .set(TA_LENGTH.to_string(), JSValue::from_number(values.len() as f64));
-            this_obj.borrow_mut().set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
-            this_obj.borrow_mut().set(TA_DATA_OWNER.to_string(), JSValue::from_object(Rc::clone(&this_obj)));
+                .set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
+            this_obj.borrow_mut().set(
+                TA_DATA_OWNER.to_string(),
+                JSValue::from_object(Rc::clone(&this_obj)),
+            );
         }
     } else {
         // new TypedArray(length) または new TypedArray()
@@ -369,23 +407,31 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
         let new_data = vec![0u8; element_count * element_size];
 
         this_obj.borrow_mut().set_binary_data(new_data);
-        this_obj.borrow_mut().set(TA_BUFFER.to_string(), JSValue::undefined());
+        this_obj
+            .borrow_mut()
+            .set(TA_BUFFER.to_string(), JSValue::undefined());
         this_obj
             .borrow_mut()
             .set(TA_BYTE_OFFSET.to_string(), JSValue::from_number(0.0));
+        this_obj.borrow_mut().set(
+            TA_BYTE_OFFSET_INTERNAL.to_string(),
+            JSValue::from_number(0.0),
+        );
+        this_obj.borrow_mut().set(
+            TA_BYTE_LENGTH.to_string(),
+            JSValue::from_number((element_count * element_size) as f64),
+        );
+        this_obj.borrow_mut().set(
+            TA_LENGTH.to_string(),
+            JSValue::from_number(element_count as f64),
+        );
         this_obj
             .borrow_mut()
-            .set(TA_BYTE_OFFSET_INTERNAL.to_string(), JSValue::from_number(0.0));
-        this_obj
-            .borrow_mut()
-            .set(TA_BYTE_LENGTH.to_string(), JSValue::from_number((element_count * element_size) as f64));
-        this_obj
-            .borrow_mut()
-            .set(TA_LENGTH.to_string(), JSValue::from_number(element_count as f64));
-        this_obj.borrow_mut().set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
-        this_obj
-            .borrow_mut()
-            .set(TA_DATA_OWNER.to_string(), JSValue::from_object(Rc::clone(&this_obj)));
+            .set(TA_TYPE.to_string(), JSValue::from_str(ty.name()));
+        this_obj.borrow_mut().set(
+            TA_DATA_OWNER.to_string(),
+            JSValue::from_object(Rc::clone(&this_obj)),
+        );
     }
 
     Ok(JSValue::undefined())
@@ -393,10 +439,7 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
 
 // ---- プロトタイプメソッド ----
 
-fn ta_getter(
-    _vm: &mut VM,
-    args: Vec<JSValue>,
-) -> JSResult<JSValue> {
+fn ta_getter(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let object = ta_receiver(&args, "__get__")?;
     let ty = ta_get_type(&object)?;
     let element_size = ty.element_size();
@@ -416,15 +459,16 @@ fn ta_getter(
     Ok(JSValue::from_number(read_value(&data, byte_offset, ty)))
 }
 
-fn ta_setter(
-    _vm: &mut VM,
-    args: Vec<JSValue>,
-) -> JSResult<JSValue> {
+fn ta_setter(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let object = ta_receiver(&args, "__set__")?;
     let ty = ta_get_type(&object)?;
     let element_size = ty.element_size();
     let index = args.get(1).map(|v| v.to_number() as usize).unwrap_or(0);
-    let value = args.get(2).cloned().unwrap_or(JSValue::from_number(0.0)).to_number();
+    let value = args
+        .get(2)
+        .cloned()
+        .unwrap_or(JSValue::from_number(0.0))
+        .to_number();
     let length = object.borrow().get(TA_LENGTH).to_number() as usize;
 
     if index >= length {
@@ -450,10 +494,21 @@ fn ta_subarray(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let byte_offset = ta_get_byte_offset(&object);
 
     let start = args.get(1).map(|v| v.to_number() as isize).unwrap_or(0);
-    let end = args.get(2).map(|v| v.to_number() as isize).unwrap_or(length as isize);
+    let end = args
+        .get(2)
+        .map(|v| v.to_number() as isize)
+        .unwrap_or(length as isize);
 
-    let start = if start < 0 { (length as isize + start).max(0) } else { start.min(length as isize) } as usize;
-    let end = if end < 0 { (length as isize + end).max(0) } else { end.min(length as isize) } as usize;
+    let start = if start < 0 {
+        (length as isize + start).max(0)
+    } else {
+        start.min(length as isize)
+    } as usize;
+    let end = if end < 0 {
+        (length as isize + end).max(0)
+    } else {
+        end.min(length as isize)
+    } as usize;
 
     let new_length = end.saturating_sub(start);
     let new_byte_offset = byte_offset + start * element_size;
@@ -486,8 +541,14 @@ fn ta_subarray(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
         TA_BYTE_LENGTH.to_string(),
         JSValue::from_number((new_length * element_size) as f64),
     );
-    result.set(TA_LENGTH.to_string(), JSValue::from_number(new_length as f64));
-    result.set(TA_DATA_OWNER.to_string(), JSValue::from_object(ta_data_owner(&object)));
+    result.set(
+        TA_LENGTH.to_string(),
+        JSValue::from_number(new_length as f64),
+    );
+    result.set(
+        TA_DATA_OWNER.to_string(),
+        JSValue::from_object(ta_data_owner(&object)),
+    );
 
     Ok(JSValue::from_object(Rc::new(RefCell::new(result))))
 }
@@ -542,7 +603,12 @@ fn ta_set(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
                     break;
                 }
                 let v = read_value(&src_data, src_offset + i * src_ty.element_size(), src_ty);
-                write_value(&mut data, byte_offset + (target_offset + i) * element_size, ty, v);
+                write_value(
+                    &mut data,
+                    byte_offset + (target_offset + i) * element_size,
+                    ty,
+                    v,
+                );
             }
         } else {
             // 配列風オブジェクトからコピー
@@ -556,7 +622,12 @@ fn ta_set(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
                     break;
                 }
                 let v = source_obj.borrow().get_index(i).to_number();
-                write_value(&mut data, byte_offset + (target_offset + i) * element_size, ty, v);
+                write_value(
+                    &mut data,
+                    byte_offset + (target_offset + i) * element_size,
+                    ty,
+                    v,
+                );
             }
         }
     }
@@ -573,11 +644,26 @@ fn ta_copy_within(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
 
     let target = args.get(1).map(|v| v.to_number() as isize).unwrap_or(0);
     let start = args.get(2).map(|v| v.to_number() as isize).unwrap_or(0);
-    let end = args.get(3).map(|v| v.to_number() as isize).unwrap_or(length as isize);
+    let end = args
+        .get(3)
+        .map(|v| v.to_number() as isize)
+        .unwrap_or(length as isize);
 
-    let target = if target < 0 { (length as isize + target).max(0) } else { target.min(length as isize) } as usize;
-    let start = if start < 0 { (length as isize + start).max(0) } else { start.min(length as isize) } as usize;
-    let end = if end < 0 { (length as isize + end).max(0) } else { end.min(length as isize) } as usize;
+    let target = if target < 0 {
+        (length as isize + target).max(0)
+    } else {
+        target.min(length as isize)
+    } as usize;
+    let start = if start < 0 {
+        (length as isize + start).max(0)
+    } else {
+        start.min(length as isize)
+    } as usize;
+    let end = if end < 0 {
+        (length as isize + end).max(0)
+    } else {
+        end.min(length as isize)
+    } as usize;
 
     let count = (end.saturating_sub(start)).min(length.saturating_sub(target));
 
@@ -606,12 +692,27 @@ fn ta_fill(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let length = object.borrow().get(TA_LENGTH).to_number() as usize;
     let byte_offset = ta_get_byte_offset(&object);
 
-    let value = args.get(1).cloned().unwrap_or(JSValue::from_number(0.0)).to_number();
+    let value = args
+        .get(1)
+        .cloned()
+        .unwrap_or(JSValue::from_number(0.0))
+        .to_number();
     let start = args.get(2).map(|v| v.to_number() as isize).unwrap_or(0);
-    let end = args.get(3).map(|v| v.to_number() as isize).unwrap_or(length as isize);
+    let end = args
+        .get(3)
+        .map(|v| v.to_number() as isize)
+        .unwrap_or(length as isize);
 
-    let start = if start < 0 { (length as isize + start).max(0) } else { start.min(length as isize) } as usize;
-    let end = if end < 0 { (length as isize + end).max(0) } else { end.min(length as isize) } as usize;
+    let start = if start < 0 {
+        (length as isize + start).max(0)
+    } else {
+        start.min(length as isize)
+    } as usize;
+    let end = if end < 0 {
+        (length as isize + end).max(0)
+    } else {
+        end.min(length as isize)
+    } as usize;
 
     let owner = ta_data_owner(&object);
     let data = owner.borrow().get_binary_data().unwrap();
@@ -635,18 +736,12 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
         "subarray".to_string(),
         JSValue::from_native_function(ta_subarray),
     );
-    ta_proto.set(
-        "set".to_string(),
-        JSValue::from_native_function(ta_set),
-    );
+    ta_proto.set("set".to_string(), JSValue::from_native_function(ta_set));
     ta_proto.set(
         "copyWithin".to_string(),
         JSValue::from_native_function(ta_copy_within),
     );
-    ta_proto.set(
-        "fill".to_string(),
-        JSValue::from_native_function(ta_fill),
-    );
+    ta_proto.set("fill".to_string(), JSValue::from_native_function(ta_fill));
 
     // 各タイプのコンストラクタとプロトタイプをインストール
     for ty in ALL_TYPES {
@@ -717,6 +812,9 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
             Property::read_only(JSValue::from_number(element_size as f64)),
         );
 
-        global.borrow_mut().set(type_str.to_string(), JSValue::from_object(Rc::new(RefCell::new(constructor))));
+        global.borrow_mut().set(
+            type_str.to_string(),
+            JSValue::from_object(Rc::new(RefCell::new(constructor))),
+        );
     }
 }

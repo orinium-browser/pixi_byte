@@ -27,10 +27,7 @@ fn array_buffer_constructor(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValu
     Ok(JSValue::undefined())
 }
 
-fn array_buffer_byte_length_getter(
-    _vm: &mut VM,
-    args: Vec<JSValue>,
-) -> JSResult<JSValue> {
+fn array_buffer_byte_length_getter(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let this = args.get(0).cloned().unwrap_or(JSValue::undefined());
     let object = this.as_object().ok_or_else(|| {
         JSError::TypeError("ArrayBuffer.prototype.byteLength: invalid receiver".to_string())
@@ -45,17 +42,13 @@ fn array_buffer_slice(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
         JSError::TypeError("ArrayBuffer.prototype.slice: invalid receiver".to_string())
     })?;
 
-    let data = object
-        .borrow()
-        .get_binary_data()
-        .ok_or_else(|| JSError::TypeError("ArrayBuffer.prototype.slice: detached buffer".to_string()))?;
+    let data = object.borrow().get_binary_data().ok_or_else(|| {
+        JSError::TypeError("ArrayBuffer.prototype.slice: detached buffer".to_string())
+    })?;
     let data = data.borrow();
     let len = data.len();
 
-    let start = args
-        .get(1)
-        .map(|v| v.to_number() as isize)
-        .unwrap_or(0);
+    let start = args.get(1).map(|v| v.to_number() as isize).unwrap_or(0);
     let end = args
         .get(2)
         .map(|v| v.to_number() as isize)
@@ -79,11 +72,7 @@ fn array_buffer_slice(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     new_buffer.set_binary_data(new_data);
 
     // ArrayBuffer.prototype をプロトタイプチェーンに繋ぐ
-    if let Some(ctor) = vm
-        .global_object
-        .borrow()
-        .get("ArrayBuffer")
-        .as_object()
+    if let Some(ctor) = vm.global_object.borrow().get("ArrayBuffer").as_object()
         && let Some(proto) = ctor.borrow().get("prototype").as_object()
     {
         new_buffer.set_prototype(Some(Rc::clone(&proto)));
@@ -102,7 +91,9 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
             enumerable: false,
             writable: false,
             configurable: true,
-            getter: Some(JSValue::from_native_function(array_buffer_byte_length_getter)),
+            getter: Some(JSValue::from_native_function(
+                array_buffer_byte_length_getter,
+            )),
             setter: None,
         },
     );

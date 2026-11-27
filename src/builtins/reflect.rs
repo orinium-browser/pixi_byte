@@ -24,22 +24,16 @@ fn reflect_construct(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let new_target = args.get(3).cloned().unwrap_or_else(|| target.clone());
 
     // newTarget は呼び出し可能かつ prototype を持つオブジェクトでなければならない
-    let new_target_object = new_target
-        .as_object()
-        .ok_or_else(|| {
-            JSError::TypeError(
-                "Reflect.construct: newTarget must be an object".to_string(),
-            )
-        })?;
+    let new_target_object = new_target.as_object().ok_or_else(|| {
+        JSError::TypeError("Reflect.construct: newTarget must be an object".to_string())
+    })?;
 
     let prototype = new_target_object
         .borrow()
         .get("prototype")
         .as_object()
         .ok_or_else(|| {
-            JSError::TypeError(
-                "Reflect.construct: newTarget has no prototype".to_string(),
-            )
+            JSError::TypeError("Reflect.construct: newTarget has no prototype".to_string())
         })?;
 
     // this を newTarget.prototype で作成

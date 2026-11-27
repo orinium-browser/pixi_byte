@@ -607,7 +607,10 @@ fn local_declaration_does_not_overwrite_an_outer_binding() {
 /// Runs `source` and returns the string form of its value.
 fn eval(engine: &mut JSEngine, source: &str) -> String {
     let chunk = engine.compile(source).expect("source must compile");
-    engine.execute(&chunk, None).expect("source must run").to_string()
+    engine
+        .execute(&chunk, None)
+        .expect("source must run")
+        .to_string()
 }
 
 /// Materializes enough throwaway function objects to trigger several

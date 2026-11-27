@@ -84,7 +84,7 @@ pub enum Opcode {
     DeleteProperty,     // delete obj[key] - スタックから key, obj をポップ
     ArrayPush,          // arr.push(value) - スタックから index, value をポップ、arr は残る
     ArrayAppend,
-    ArrayAppendHole,    // 配列の長さを1増やすが、要素は設定しない（スパース配列の空スロット用）
+    ArrayAppendHole, // 配列の長さを1増やすが、要素は設定しない（スパース配列の空スロット用）
     ArrayExtend,
     ObjectSetProperty, // obj[key] = value - スタックから key, value をポップ、obj は残る
     ObjectSpread,      // source の列挙可能なown propertyをobjectへコピー

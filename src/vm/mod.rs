@@ -1709,7 +1709,9 @@ impl VM {
             Opcode::ArrayAppendHole => {
                 let array = self.pop()?;
                 let JsValueKind::Object = &array.kind() else {
-                    return Err(JSError::TypeError("ArrayAppendHole: not an array".to_string()));
+                    return Err(JSError::TypeError(
+                        "ArrayAppendHole: not an array".to_string(),
+                    ));
                 };
                 let array_ref = array.as_object().unwrap();
                 let index = array_ref.borrow().get("length").to_number() as usize;
@@ -2076,76 +2078,47 @@ impl VM {
                             // static methods. This handles mixin-created classes where
                             // Object.setPrototypeOf wasn't called between the constructor
                             // and its parent (e.g. LitElement mixins).
-                            let mut found_prop: Option<
-                                crate::value::jsobject::Property,
-                            > = None;
+                            let mut found_prop: Option<crate::value::jsobject::Property> = None;
                             if obj_ref.borrow().get("__call__").is_callable() {
-                                let mut current =
-                                    obj_ref.borrow().get("prototype");
+                                let mut current = obj_ref.borrow().get("prototype");
                                 while found_prop.is_none() {
-                                    let Some(proto_obj) =
-                                        current.as_object()
-                                    else {
+                                    let Some(proto_obj) = current.as_object() else {
                                         break;
                                     };
-                                    let Some(next_proto) =
-                                        proto_obj.borrow().get_prototype()
+                                    let Some(next_proto) = proto_obj.borrow().get_prototype()
                                     else {
                                         break;
                                     };
                                     let next_rc = Rc::clone(&next_proto);
-                                    let parent_ctor_val =
-                                        next_proto.borrow().get("constructor");
-                                    let Some(parent_ctor) =
-                                        parent_ctor_val.as_object()
-                                    else {
-                                        current = JSValue::from_object(
-                                            Rc::clone(&next_rc),
-                                        );
+                                    let parent_ctor_val = next_proto.borrow().get("constructor");
+                                    let Some(parent_ctor) = parent_ctor_val.as_object() else {
+                                        current = JSValue::from_object(Rc::clone(&next_rc));
                                         continue;
                                     };
-                                    found_prop =
-                                        inherited_property_descriptor(
-                                            &parent_ctor, key,
-                                        );
+                                    found_prop = inherited_property_descriptor(&parent_ctor, key);
                                     if found_prop.is_none() {
-                                        current = JSValue::from_object(
-                                            Rc::clone(&next_rc),
-                                        );
+                                        current = JSValue::from_object(Rc::clone(&next_rc));
                                     }
                                 }
                             }
                             if let Some(property) = found_prop {
                                 if let Some(getter) = property.getter {
-                                    self.call(
-                                        getter,
-                                        object.clone(),
-                                        Vec::new(),
-                                    )?
+                                    self.call(getter, object.clone(), Vec::new())?
                                 } else {
                                     property.value
                                 }
                             } else {
                                 let host_getter = obj_ref
                                     .borrow()
-                                    .get(
-                                        crate::value::jsobject::
-                                            HOST_GET_PROPERTY,
-                                    );
-                                if host_getter.is_callable()
-                                    && !host_getter.is_object()
-                                {
+                                    .get(crate::value::jsobject::HOST_GET_PROPERTY);
+                                if host_getter.is_callable() && !host_getter.is_object() {
                                     self.call(
                                         host_getter,
                                         object.clone(),
-                                        vec![JSValue::from_string(
-                                            key.to_string(),
-                                        )],
+                                        vec![JSValue::from_string(key.to_string())],
                                     )?
                                 } else {
-                                    self.object_fallback_property(
-                                        &obj_ref, key,
-                                    )
+                                    self.object_fallback_property(&obj_ref, key)
                                 }
                             }
                         }

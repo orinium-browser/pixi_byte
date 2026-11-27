@@ -1811,7 +1811,8 @@ impl Parser {
                 self.advance()?; // consume 'import'
                 if self.check(&TokenKind::Dot) {
                     self.advance()?; // consume '.'
-                    let property = self.expect_identifier_name("Expected 'meta' after 'import.'")?;
+                    let property =
+                        self.expect_identifier_name("Expected 'meta' after 'import.'")?;
                     if property != "meta" {
                         return Err(JSError::SyntaxError(
                             "Expected 'meta' after 'import.'".to_string(),
