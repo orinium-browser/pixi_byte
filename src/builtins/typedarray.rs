@@ -123,7 +123,6 @@ fn ta_data_owner(object: &Rc<RefCell<JSObject>>) -> Rc<RefCell<JSObject>> {
         .borrow()
         .get(TA_DATA_OWNER)
         .as_object()
-        .map(|o| o.clone())
         .unwrap_or_else(|| Rc::clone(object))
 }
 
@@ -214,7 +213,7 @@ fn write_value(data: &mut [u8], offset: usize, ty: TypedArrayType, value: f64) {
 // ---- コンストラクタ ----
 
 fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let this = args.get(0).cloned().unwrap_or(JSValue::undefined());
+    let this = args.first().cloned().unwrap_or(JSValue::undefined());
     let new_target = vm.current_new_target();
 
     let this_object = this
@@ -305,7 +304,7 @@ fn typed_array_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue>
             this_obj
                 .borrow_mut()
                 .set(TA_DATA_OWNER.to_string(), arg1.clone());
-        } else if arg_obj.borrow().get(TA_TYPE).is_undefined() == false {
+        } else if !arg_obj.borrow().get(TA_TYPE).is_undefined() {
             // new TypedArray(typedArray) - 他のタイプド配列からコピー
             let src_type = ta_get_type(&arg_obj)?;
             let src_len = arg_obj.borrow().get(TA_LENGTH).to_number() as usize;

@@ -9,7 +9,7 @@ use crate::value::jsobject::{JSObject, Property};
 use crate::vm::VM;
 
 fn array_buffer_constructor(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let this = args.get(0).cloned().unwrap_or(JSValue::undefined());
+    let this = args.first().cloned().unwrap_or(JSValue::undefined());
     let length_val = args.get(1).cloned().unwrap_or(JSValue::from_number(0.0));
     let length = length_val.to_number();
     if !length.is_finite() || length < 0.0 || length.fract() != 0.0 {
@@ -28,7 +28,7 @@ fn array_buffer_constructor(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValu
 }
 
 fn array_buffer_byte_length_getter(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let this = args.get(0).cloned().unwrap_or(JSValue::undefined());
+    let this = args.first().cloned().unwrap_or(JSValue::undefined());
     let object = this.as_object().ok_or_else(|| {
         JSError::TypeError("ArrayBuffer.prototype.byteLength: invalid receiver".to_string())
     })?;
@@ -37,7 +37,7 @@ fn array_buffer_byte_length_getter(_vm: &mut VM, args: Vec<JSValue>) -> JSResult
 }
 
 fn array_buffer_slice(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let this = args.get(0).cloned().unwrap_or(JSValue::undefined());
+    let this = args.first().cloned().unwrap_or(JSValue::undefined());
     let object = this.as_object().ok_or_else(|| {
         JSError::TypeError("ArrayBuffer.prototype.slice: invalid receiver".to_string())
     })?;
