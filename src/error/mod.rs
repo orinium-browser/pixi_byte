@@ -5,7 +5,7 @@ use crate::value::JSValue;
 
 pub type JSResult<T> = Result<T, JSError>;
 
-/// JavaScript エラー型
+/// JavaScriptエラー型
 #[derive(Debug, Clone)]
 pub enum JSError {
     /// 構文エラー
