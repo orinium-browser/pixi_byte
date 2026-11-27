@@ -155,6 +155,9 @@ pub struct JSObject {
     prototype_is_explicit: bool,
     /// オブジェクトが拡張可能か（Object.preventExtensions/Seal/Freeze に影響）
     extensible: bool,
+    /// ArrayBuffer / TypedArray のバッファ用バイナリデータ。
+    /// 通常オブジェクトでは None。
+    binary_data: Option<Rc<RefCell<Vec<u8>>>>,
 }
 
 /// プロパティディスクリプタ
@@ -211,6 +214,7 @@ impl Clone for JSObject {
             prototype: self.prototype.as_ref().map(Rc::clone),
             prototype_is_explicit: self.prototype_is_explicit,
             extensible: self.extensible,
+            binary_data: self.binary_data.as_ref().map(Rc::clone),
         }
     }
 }
@@ -231,6 +235,7 @@ impl JSObject {
             prototype: None,
             prototype_is_explicit: false,
             extensible: true,
+            binary_data: None,
         }
     }
 
@@ -243,6 +248,7 @@ impl JSObject {
             prototype,
             prototype_is_explicit: true,
             extensible: true,
+            binary_data: None,
         }
     }
 
@@ -264,6 +270,7 @@ impl JSObject {
             prototype,
             prototype_is_explicit: true,
             extensible: true,
+            binary_data: None,
         }
     }
 
@@ -284,6 +291,7 @@ impl JSObject {
             prototype: None,
             prototype_is_explicit: false,
             extensible: true,
+            binary_data: None,
         }
     }
 
@@ -589,6 +597,24 @@ impl JSObject {
     /// 現在拡張可能かどうかを返す
     pub fn is_extensible(&self) -> bool {
         self.extensible
+    }
+
+    /// バイナリバッファを設定する（ArrayBuffer / TypedArray 用）。
+    pub fn set_binary_data(&mut self, data: Vec<u8>) {
+        self.binary_data = Some(Rc::new(RefCell::new(data)));
+    }
+
+    /// バイナリバッファへの参照を返す。
+    pub fn get_binary_data(&self) -> Option<Rc<RefCell<Vec<u8>>>> {
+        self.binary_data.as_ref().map(Rc::clone)
+    }
+
+    /// バイナリバッファの長さを返す。
+    pub fn binary_data_len(&self) -> usize {
+        self.binary_data
+            .as_ref()
+            .map(|d| d.borrow().len())
+            .unwrap_or(0)
     }
 
     /// プロトタイプを取得します（クローンを返します）。
