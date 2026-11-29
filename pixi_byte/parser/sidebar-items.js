@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["BinaryOp","BindingPattern","ClassMethodKind","Expression","Literal","MetaPropertyKind","ObjectProperty","PatternKey","Statement","UnaryOp","VarKind"],"struct":["ClassField","ClassMethod","Parser","Program"]};

@@ -1,0 +1,9 @@
+(function() {
+    const implementors = Object.fromEntries([["pixi_byte",[["impl <a class=\"trait\" href=\"https://doc.rust-lang.org/1.100.0/core/ops/drop/trait.Drop.html\" title=\"trait core::ops::drop::Drop\">Drop</a> for <a class=\"struct\" href=\"pixi_byte/runtime/struct.Environment.html\" title=\"struct pixi_byte::runtime::Environment\">Environment</a>",0],["impl <a class=\"trait\" href=\"https://doc.rust-lang.org/1.100.0/core/ops/drop/trait.Drop.html\" title=\"trait core::ops::drop::Drop\">Drop</a> for <a class=\"struct\" href=\"pixi_byte/value/jsobject/struct.JSObject.html\" title=\"struct pixi_byte::value::jsobject::JSObject\">JSObject</a>",0],["impl <a class=\"trait\" href=\"https://doc.rust-lang.org/1.100.0/core/ops/drop/trait.Drop.html\" title=\"trait core::ops::drop::Drop\">Drop</a> for <a class=\"struct\" href=\"pixi_byte/value/jsvalue/struct.JSValue.html\" title=\"struct pixi_byte::value::jsvalue::JSValue\">JSValue</a>",0]]]]);
+    if (window.register_implementors) {
+        window.register_implementors(implementors);
+    } else {
+        window.pending_implementors = implementors;
+    }
+})()
+//{"start":59,"fragment_lengths":[892]}

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"fn":["attribution_enabled","attribution_report","note","report"]};

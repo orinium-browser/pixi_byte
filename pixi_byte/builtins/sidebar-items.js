@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"mod":["array","arraybuffer","boolean","collection","date","error_object","function","json","math","number","object","promise","proxy","reflect","regexp","string","symbol","typedarray","uri"],"struct":["Builtins"]};
