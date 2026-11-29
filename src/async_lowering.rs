@@ -7,6 +7,7 @@
 //!
 //! - `const x = await expr;` / `let` / `var`
 //! - bare `await expr;` statements
+//! - comma expressions whose first element is awaited: `await a(), b()`
 //! - `try { ... } catch (e) { ... }` bodies that contain awaits
 //! - `for (const x of expr) { ... }` loops whose body contains awaits
 //!
@@ -214,17 +215,154 @@ fn lower_await(body: &str, tokens: &[Token], byte_at: &[usize], await_at: usize)
     if !at_statement_start {
         return None;
     }
-    let end = statement_end(tokens, await_at)?;
+
+    let scan = scan_statement(tokens, await_at);
     let prefix = &body[..byte_at[tokens[await_at].span.start]];
-    let expr = body[byte_at[tokens[await_at].span.end]..byte_at[tokens[end].span.start]].trim();
+
+    if scan.commas.is_empty() {
+        // Plain `await expr;`. The terminating `;` is required here: without
+        // one, the end of the statement cannot be told apart from the start of
+        // the next one.
+        if !scan.semicolon {
+            return None;
+        }
+        let expr =
+            body[byte_at[tokens[await_at].span.end]..byte_at[tokens[scan.end].span.start]].trim();
+        if expr.is_empty() {
+            return None;
+        }
+        let rest = &body[byte_at[tokens[scan.end].span.end]..];
+        let suffix = lower_body(rest).unwrap_or_else(|| rest.to_string());
+        return Some(format!(
+            "{prefix}return Promise.resolve({expr}).then(function() {{ {suffix} }});"
+        ));
+    }
+
+    // `await a(), b(), …`: the source awaits the whole comma expression, which
+    // only waits for its last value while running the other elements eagerly.
+    // Awaiting the first element instead and letting the rest run afterwards is
+    // the shape the lowering needs, so the remaining elements are turned back
+    // into statements and lowered again.
+    if scan.statement_like {
+        return None;
+    }
+    let expr = body[byte_at[tokens[await_at].span.end]..byte_at[tokens[scan.commas[0]].span.start]]
+        .trim();
     if expr.is_empty() {
         return None;
     }
-    let rest = &body[byte_at[tokens[end].span.end]..];
-    let suffix = lower_body(rest).unwrap_or_else(|| rest.to_string());
+
+    let mut continuation = String::new();
+    let mut first = scan.commas[0] + 1;
+    for &end in scan.commas[1..].iter().chain(std::iter::once(&scan.end)) {
+        if first >= end {
+            return None;
+        }
+        let text = &body[byte_at[tokens[first].span.start]..byte_at[tokens[end - 1].span.end]];
+        if matches!(tokens[first].kind, TokenKind::Await) {
+            continuation.push_str(text);
+            continuation.push(';');
+        } else {
+            // A bare element that starts with `function`/`class`/`async` would
+            // be a declaration as a statement, so parenthesize every element.
+            continuation.push('(');
+            continuation.push_str(text);
+            continuation.push_str(");");
+        }
+        continuation.push('\n');
+        first = end + 1;
+    }
+    if scan.semicolon {
+        continuation.push_str(&body[byte_at[tokens[scan.end].span.end]..]);
+    }
+    let suffix = lower_body(&continuation).unwrap_or(continuation);
     Some(format!(
         "{prefix}return Promise.resolve({expr}).then(function() {{ {suffix} }});"
     ))
+}
+
+/// The depth-0 extent of the statement that starts at `from`.
+struct StatementScan {
+    /// Depth-0 commas of the statement, in source order.
+    commas: Vec<usize>,
+    /// Index of the terminating `;`, or the end of input.
+    end: usize,
+    /// Whether `end` points at a `;`.
+    semicolon: bool,
+    /// Whether a statement keyword follows the first comma. Such an element
+    /// cannot be moved into a continuation as an expression, and reading up to
+    /// the next `;` would swallow the statement after it.
+    statement_like: bool,
+}
+
+fn scan_statement(tokens: &[Token], from: usize) -> StatementScan {
+    let mut scan = StatementScan {
+        commas: Vec::new(),
+        end: tokens.len(),
+        semicolon: false,
+        statement_like: false,
+    };
+    let mut depth = 0usize;
+    for (i, token) in tokens.iter().enumerate().skip(from + 1) {
+        match token.kind {
+            TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => {
+                depth += 1;
+                continue;
+            }
+            TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                depth = depth.saturating_sub(1);
+                continue;
+            }
+            _ => {}
+        }
+        if depth != 0 {
+            continue;
+        }
+        match token.kind {
+            TokenKind::Eof => {
+                scan.end = i;
+                return scan;
+            }
+            TokenKind::Comma => scan.commas.push(i),
+            TokenKind::Semicolon => {
+                scan.end = i;
+                scan.semicolon = true;
+                return scan;
+            }
+            _ => {
+                if !scan.commas.is_empty() && is_statement_keyword(&token.kind) {
+                    scan.statement_like = true;
+                }
+            }
+        }
+    }
+    scan
+}
+
+/// Keywords that can only start a statement, so they cannot appear at the top
+/// level of a comma element.
+fn is_statement_keyword(kind: &TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Return
+            | TokenKind::Var
+            | TokenKind::Let
+            | TokenKind::Const
+            | TokenKind::If
+            | TokenKind::For
+            | TokenKind::While
+            | TokenKind::Do
+            | TokenKind::Switch
+            | TokenKind::Try
+            | TokenKind::Throw
+            | TokenKind::Break
+            | TokenKind::Continue
+            | TokenKind::Class
+            | TokenKind::Import
+            | TokenKind::Export
+            | TokenKind::With
+            | TokenKind::Debugger
+    )
 }
 
 /// Rewrites `for (const x of expr) { body }` into a recursive promise chain.
@@ -515,12 +653,38 @@ mod tests {
             "const tick = async x => { await step(x); };",
             r#"const tick = async x => { return Promise.resolve(step(x)).then(function() { });};"#,
         ),
+        (
+            "async function f() { await a(), b(); }",
+            r#"async function f() { return Promise.resolve(a()).then(function() { (b()); });}"#,
+        ),
+        // The pixiv shape: several comma elements, the awaited one first, with
+        // no terminating semicolon because the expression ends the body.
+        (
+            "async function g(){await o()(),await r(lang),function(){x()}(),function(){y()}()}",
+            r#"async function g(){return Promise.resolve(o()()).then(function() { return Promise.resolve(r(lang)).then(function() { (function(){x()}()); (function(){y()}()); }); });}"#,
+        ),
+        // A comma element holding a statement keyword cannot be moved into a
+        // continuation, and the statement must stay untouched.
+        (
+            "async function f() { await a(), b()\nreturn c; }",
+            "async function f() { await a(), b() return c; }",
+        ),
+        // Without a comma the terminating `;` is still required.
+        (
+            "async function f() { await a() }",
+            "async function f() { await a() }",
+        ),
         // Unsupported shapes must be left byte-identical rather than rewritten
         // into something that behaves differently.
         ("const f = async () => g();", "const f = async () => g();"),
         (
             "async function f() { return await g(); }",
             "async function f() { return await g(); }",
+        ),
+        // `await` after a preceding comma element stays unsupported.
+        (
+            "async function f() { tick(), await g(); }",
+            "async function f() { tick(), await g(); }",
         ),
         (
             "async function f(xs) { for (const x of xs) { if (x) { break; } await use(x); } }",
@@ -531,9 +695,15 @@ mod tests {
 
     #[test]
     fn lowers_supported_async_shapes_to_promise_continuations() {
+        let mut failures = Vec::new();
         for (source, expected) in CASES {
             let actual = normalize(&lower_async_await(source));
-            assert_eq!(actual, *expected, "input: {source}");
+            if actual != *expected {
+                failures.push(format!(
+                    "input: {source}\n  actual:   {actual}\n  expected: {expected}"
+                ));
+            }
         }
+        assert!(failures.is_empty(), "\n{}", failures.join("\n\n"));
     }
 }
