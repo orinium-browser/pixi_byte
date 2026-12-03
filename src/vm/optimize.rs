@@ -1,7 +1,10 @@
 use crate::compiler::Opcode;
-use crate::vm::inst::VMInst;
 
-pub fn optimize(code: &mut Vec<VMInst>) {
+/// 命令列を最適化する（ジャンプ先の再マップと、`LoadVar` + `GetIndex` の融合）。
+///
+/// 命令列は [`crate::compiler::BytecodeChunk::optimized_code`] でチャンクごとに
+/// 1 度だけ最適化されるので、ここでの確保は実行ごとには発生しない。
+pub fn optimize(code: &mut Vec<Opcode>) {
     let old_len = code.len();
     if old_len == 0 {
         return;
@@ -12,10 +15,9 @@ pub fn optimize(code: &mut Vec<VMInst>) {
     while i < old_len {
         map[i] = out.len();
         if i + 1 < old_len
-            && let (VMInst::Op(Opcode::LoadVar(name)), VMInst::Op(Opcode::GetIndex)) =
-                (&code[i], &code[i + 1])
+            && let (Opcode::LoadVar(name), Opcode::GetIndex) = (&code[i], &code[i + 1])
         {
-            out.push(VMInst::LoadVarGetIndex(*name));
+            out.push(Opcode::LoadVarGetIndex(*name));
             map[i + 1] = out.len() - 1;
             i += 2;
             continue;
@@ -30,12 +32,10 @@ pub fn optimize(code: &mut Vec<VMInst>) {
         }
     }
     let out_len = out.len();
-    for inst in &mut out {
-        if let VMInst::Op(op) = inst {
-            *op = op
-                .clone()
-                .remap_targets(|t| *map.get(t).unwrap_or(&out_len));
-        }
+    for op in &mut out {
+        *op = op
+            .clone()
+            .remap_targets(|t| *map.get(t).unwrap_or(&out_len));
     }
     *code = out;
 }

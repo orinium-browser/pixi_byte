@@ -139,6 +139,10 @@ pub enum Opcode {
     // その他
     Typeof,
     Void,
+
+    /// 最適化専用: `LoadVar` の直後に `GetIndex` が続く列を 1 命令に融合したもの。
+    /// コンパイラはこの命令を生成せず、`vm::optimize` だけが作る。
+    LoadVarGetIndex(NameId),
 }
 
 impl Opcode {
@@ -202,7 +206,7 @@ impl Opcode {
 }
 
 /// バイトコードチャンク
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct BytecodeChunk {
     /// Stable identity retained when a function value is cloned.
     pub identity: u64,
@@ -217,6 +221,11 @@ pub struct BytecodeChunk {
     /// `false` なら呼び出し時に未使用の `arguments` 配列を生成しない。
     /// 安全側のためにデフォルトは `true`（不明な場合は `arguments` を生成する）。
     pub uses_arguments: bool,
+    /// `code` を最適化した命令列のキャッシュ。
+    ///
+    /// チャンクは実行中不変なので、初回の `execute` で 1 度だけ構築する。
+    /// `emit` / `merge` で `code` が変わったら [`Self::invalidate_optimized`] で捨てる。
+    optimized: std::cell::OnceCell<Vec<Opcode>>,
     /// このチャンクが参照する変数名を解決するための共有インターニングテーブル。
     ///
     /// コンパイル単位（トップレベル + 全ネスト関数）の**全チャンクが同一の
@@ -246,8 +255,23 @@ impl BytecodeChunk {
             constants: Vec::new(),
             constants_seen: std::collections::HashSet::new(),
             uses_arguments: true,
+            optimized: std::cell::OnceCell::new(),
             intern,
         }
+    }
+
+    /// `code` を最適化済みの命令列として返す（初回のみ最適化する）。
+    pub(crate) fn optimized_code(&self) -> &[Opcode] {
+        self.optimized.get_or_init(|| {
+            let mut code = self.code.clone();
+            crate::vm::optimize::optimize(&mut code);
+            code
+        })
+    }
+
+    /// 最適化済み命令列のキャッシュを捨てる。
+    fn invalidate_optimized(&mut self) {
+        self.optimized.take();
     }
 
     /// Merges BytecodeChunk.
@@ -265,6 +289,7 @@ impl BytecodeChunk {
         for opcode in other.code {
             self.code.push(opcode.remap_constants(constant_offset));
         }
+        self.invalidate_optimized();
     }
 
     /// 定数プールに値を追加し、そのインデックスを返す
@@ -287,6 +312,23 @@ impl BytecodeChunk {
     /// バイトコード命令を追加
     pub fn emit(&mut self, opcode: Opcode) {
         self.code.push(opcode);
+        self.invalidate_optimized();
+    }
+}
+
+/// クローンは同じ `code` を持つ新しいチャンクを作る。最適化キャッシュは
+/// 空から作り直す（`identity` は引き継ぐ）。
+impl Clone for BytecodeChunk {
+    fn clone(&self) -> Self {
+        Self {
+            identity: self.identity,
+            code: self.code.clone(),
+            constants: self.constants.clone(),
+            constants_seen: self.constants_seen.clone(),
+            uses_arguments: self.uses_arguments,
+            optimized: std::cell::OnceCell::new(),
+            intern: Rc::clone(&self.intern),
+        }
     }
 }
 

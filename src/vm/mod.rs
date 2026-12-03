@@ -7,7 +7,6 @@
 pub mod inst;
 pub mod optimize;
 
-use self::inst::VMInst;
 use crate::compiler::{BytecodeChunk, Opcode};
 use crate::error::{JSError, JSResult};
 use crate::intern::{FunctionParam, NameId};
@@ -685,8 +684,9 @@ impl VM {
         self.last_error_variables.clear();
         // resume_pc が Some の場合はそのプログラムカウンタから、None の場合は先頭から実行する。
         let mut pc = resume_pc.unwrap_or(0);
-        let mut vm_code: Vec<VMInst> = chunk.code.iter().map(VMInst::from_opcode).collect();
-        crate::vm::optimize::optimize(&mut vm_code);
+        // 最適化済み命令列はチャンクがキャッシュしているので、変換と最適化は
+        // チャンクごとに 1 度しか走らない。
+        let vm_code: &[Opcode] = chunk.optimized_code();
         let mut handlers = Vec::new();
         let mut pending_finally = Vec::new();
         // プロパティキー文字列のスクラッチバッファ。文字列キー（定数プール由来）は
@@ -726,12 +726,7 @@ impl VM {
                 }
             }
 
-            let exec_result = match opcode {
-                VMInst::Op(op) => self.execute_opcode(op, chunk, &mut key_scratch),
-                VMInst::LoadVarGetIndex(name) => {
-                    self.execute_load_var_get_index(*name, chunk, &mut key_scratch)
-                }
-            };
+            let exec_result = self.execute_opcode(opcode, chunk, &mut key_scratch);
             let control = match exec_result {
                 Ok(control) => control,
                 Err(error) => {
@@ -913,6 +908,10 @@ impl VM {
             Opcode::LoadConst(idx) => {
                 let value = chunk.constants[*idx].clone();
                 self.stack.push(value);
+            }
+            // 最適化で `LoadVar` + `GetIndex` が融合された命令。
+            Opcode::LoadVarGetIndex(name) => {
+                return self.execute_load_var_get_index(*name, chunk, key_scratch);
             }
             Opcode::LoadVar(name) => {
                 let value = if let Some(val) = self.current_env().borrow().get_lexical(*name) {
