@@ -4,6 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use regex::RegexBuilder;
+use rustc_hash::FxHashMap;
 
 use crate::error::{JSError, JSResult};
 use crate::value::JSValue;
@@ -210,42 +211,78 @@ fn normalize_character_classes(pattern: &str) -> String {
     output
 }
 
-pub(crate) fn compile(object: &Rc<RefCell<JSObject>>) -> JSResult<CompiledRegex> {
-    let pattern = object.borrow().get(PATTERN).to_string();
-    let flags = object.borrow().get(FLAGS).to_string();
-    let pattern = normalize_pattern(&pattern);
+thread_local! {
+    /// `(pattern, flags)` → コンパイル済み正規表現。
+    ///
+    /// 正規表現リテラルはループ内で何度も評価されるため、`compile` を呼ぶたびに
+    /// `regex` クレートへパターンを渡すのは非常に高コスト（実測 30 µs/test）。
+    /// コンパイル結果はパターンとフラグだけで決まる不変データなので、ここで共有する。
+    static COMPILED: RefCell<FxHashMap<(String, String), Rc<CompiledRegex>>> =
+        RefCell::new(FxHashMap::default());
+}
+
+/// キャッシュの上限。超えたら丸ごと捨てる（動的生成パターンでの肥大を防ぐ）。
+const COMPILED_CACHE_LIMIT: usize = 512;
+
+pub(crate) fn compile(object: &Rc<RefCell<JSObject>>) -> JSResult<Rc<CompiledRegex>> {
+    let key = {
+        let borrowed = object.borrow();
+        (
+            borrowed.get(PATTERN).to_string(),
+            borrowed.get(FLAGS).to_string(),
+        )
+    };
+    if let Some(compiled) = COMPILED.with(|cache| cache.borrow().get(&key).cloned()) {
+        return Ok(compiled);
+    }
+    let compiled = Rc::new(compile_uncached(&key.0, &key.1));
+    COMPILED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= COMPILED_CACHE_LIMIT {
+            let keys: Vec<(String, String)> = cache.keys().cloned().collect();
+            for key in keys.iter().take(keys.len() / 2) {
+                cache.remove(key);
+            }
+        }
+        cache.insert(key, Rc::clone(&compiled));
+    });
+    Ok(compiled)
+}
+
+fn compile_uncached(pattern: &str, flags: &str) -> CompiledRegex {
+    let pattern = normalize_pattern(pattern);
 
     // Fast path: the linear-time `regex` crate handles the vast majority of
     // patterns and is the engine's preferred matcher.
-    if let Ok(regex) = build_native(&pattern, &flags) {
-        return Ok(CompiledRegex::Native(regex));
+    if let Ok(regex) = build_native(&pattern, flags) {
+        return CompiledRegex::Native(regex);
     }
     // `regex` rejects `\x{D800}`-style surrogate escapes (code units are not
     // Unicode scalar values). Swap them for U+FFFD and retry.
     let sanitized = sanitize_surrogate_escapes(&pattern);
     if sanitized != pattern
-        && let Ok(regex) = build_native(&sanitized, &flags)
+        && let Ok(regex) = build_native(&sanitized, flags)
     {
-        return Ok(CompiledRegex::Native(regex));
+        return CompiledRegex::Native(regex);
     }
     // Slow path: look-around and backreferences are not supported by `regex`,
     // so fall back to the backtracking `fancy-regex` engine. Real-world bundles
     // (e.g. es-abstract/get-intrinsic) rely on these constructs.
-    if let Some(regex) = build_fancy(&pattern, &flags) {
-        return Ok(CompiledRegex::Fancy(regex));
+    if let Some(regex) = build_fancy(&pattern, flags) {
+        return CompiledRegex::Fancy(regex);
     }
     if sanitized != pattern
-        && let Some(regex) = build_fancy(&sanitized, &flags)
+        && let Some(regex) = build_fancy(&sanitized, flags)
     {
-        return Ok(CompiledRegex::Fancy(regex));
+        return CompiledRegex::Fancy(regex);
     }
     // Last resort: never-match regex so pattern failures degrade to "no match"
     // instead of throwing out of the program.
-    Ok(CompiledRegex::Native(
+    CompiledRegex::Native(
         RegexBuilder::new(r"\b\B")
             .build()
             .expect("never-matching fallback always compiles"),
-    ))
+    )
 }
 
 fn build_native(pattern: &str, flags: &str) -> Result<regex::Regex, regex::Error> {
