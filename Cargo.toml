@@ -15,6 +15,10 @@ name = "vm_bench"
 harness = false
 name = "string_ops"
 
+[[bench]]
+harness = false
+name = "hot_paths"
+
 [dependencies]
 num-bigint = "0.5"
 num-traits = "0.2"
