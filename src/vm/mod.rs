@@ -692,14 +692,18 @@ impl VM {
         // プロパティキー文字列のスクラッチバッファ。文字列キー（定数プール由来）は
         // as_string() で借用できるため、ループ内で毎回 String を確保せずに済む。
         let mut key_scratch = String::new();
-        let census_every: u64 = std::env::var("PIXI_CENSUS_EVERY")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
-        let opcode_limit: u64 = std::env::var("PIXI_OPCODE_LIMIT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0);
+        // 診断用の環境変数はプロセスで 1 度だけ読む（`getenv` と String 確保を
+        // `execute` ごとに払わない）。
+        static DIAGNOSTICS: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
+        let (census_every, opcode_limit) = *DIAGNOSTICS.get_or_init(|| {
+            let read = |name: &str| {
+                std::env::var(name)
+                    .ok()
+                    .and_then(|value| value.parse().ok())
+                    .unwrap_or(0)
+            };
+            (read("PIXI_CENSUS_EVERY"), read("PIXI_OPCODE_LIMIT"))
+        });
         let trace_opcodes = census_every != 0 || opcode_limit != 0;
 
         while pc < vm_code.len() {
@@ -931,16 +935,12 @@ impl VM {
                         if is_global {
                             let intern = chunk.intern.borrow();
                             let name_str = intern.name(*name);
-                            self.global_object
-                                .borrow_mut()
-                                .set(name_str.to_string(), value);
+                            self.global_object.borrow_mut().set_str(name_str, value);
                         } else {
                             let intern = chunk.intern.borrow();
                             let name_str = intern.name(*name);
                             if self.global_object.borrow().has_property(name_str) {
-                                self.global_object
-                                    .borrow_mut()
-                                    .set(name_str.to_string(), value);
+                                self.global_object.borrow_mut().set_str(name_str, value);
                             } else {
                                 self.current_env().borrow().define(*name, value);
                             }
@@ -956,9 +956,7 @@ impl VM {
                 if is_global {
                     let intern = chunk.intern.borrow();
                     let name_str = intern.name(*name);
-                    self.global_object
-                        .borrow_mut()
-                        .set(name_str.to_string(), value);
+                    self.global_object.borrow_mut().set_str(name_str, value);
                 } else {
                     self.current_env().borrow().define(*name, value);
                 }
@@ -970,9 +968,7 @@ impl VM {
                     let intern = chunk.intern.borrow();
                     let name_str = intern.name(*name);
                     if self.global_object.borrow().get(name_str).is_undefined() {
-                        self.global_object
-                            .borrow_mut()
-                            .set(name_str.to_string(), value);
+                        self.global_object.borrow_mut().set_str(name_str, value);
                     }
                 } else {
                     self.current_env().borrow().define_if_absent(*name, value);
@@ -1303,22 +1299,12 @@ impl VM {
                         // 文字列キーは as_string() で借用し、スクラッチバッファを汚さない
                         let key_str = key_str(&key, key_scratch);
 
-                        let maybe_prop = { obj_ref.borrow().get_property_descriptor(key_str) };
+                        // 自身 → プロトタイプチェーンを 1 パスで探索する。
+                        // 以前は own / 継承 を別々に引いていたので、ヒット時にも
+                        // ハッシュマップを 3〜4 回参照していた。
+                        let property = { obj_ref.borrow().lookup_property_descriptor(key_str) };
 
-                        if let Some(prop) = maybe_prop {
-                            if let Some(getter) = prop.getter.clone() {
-                                let result = self.call(getter, obj.clone(), vec![])?;
-                                self.stack.push(result);
-
-                                return Ok(ControlFlow::Continue);
-                            }
-
-                            self.stack.push(prop.value.clone());
-
-                            return Ok(ControlFlow::Continue);
-                        }
-
-                        if let Some(prop) = inherited_property_descriptor(&obj_ref, key_str) {
+                        if let Some(prop) = property {
                             if let Some(getter) = prop.getter {
                                 let result = self.call(getter, obj.clone(), vec![])?;
                                 self.stack.push(result);
@@ -1341,42 +1327,26 @@ impl VM {
                             return Ok(ControlFlow::Continue);
                         }
 
-                        let value = {
-                            let object = obj_ref.borrow();
-                            if object.has_property(key_str) {
-                                object.get(key_str)
-                            } else {
-                                drop(object);
-                                self.object_fallback_property(&obj_ref, key_str)
-                            }
-                        };
-
+                        // 上の 1 パス探索でプロトタイプチェーンまで見ているので、
+                        // ここに来るのは「どこにも無い」場合だけ。
+                        let value = self.object_fallback_property(&obj_ref, key_str);
                         self.stack.push(value);
                     }
                     JsValueKind::Function | JsValueKind::ArrowFunction => {
                         let key_str = key_str(&key, key_scratch);
                         let object = self.user_function_object(&obj);
                         if let Some(object) = object {
-                            let descriptor = object.borrow().get_property_descriptor(key_str);
-                            if let Some(prop) = &descriptor {
-                                if let Some(getter) = prop.getter.clone() {
-                                    let value = self.call(getter, obj.clone(), Vec::new())?;
-                                    self.stack.push(value);
-                                } else {
-                                    self.stack.push(prop.value.clone());
+                            let property = object.borrow().lookup_property_descriptor(key_str);
+                            match property {
+                                Some(prop) => {
+                                    if let Some(getter) = prop.getter {
+                                        let value = self.call(getter, obj.clone(), Vec::new())?;
+                                        self.stack.push(value);
+                                    } else {
+                                        self.stack.push(prop.value);
+                                    }
                                 }
-                            } else if let Some(prop) =
-                                inherited_property_descriptor(&object, key_str)
-                            {
-                                if let Some(getter) = prop.getter {
-                                    let value = self.call(getter, obj.clone(), Vec::new())?;
-                                    self.stack.push(value);
-                                } else {
-                                    self.stack.push(prop.value);
-                                }
-                            } else {
-                                let value = object.borrow().get(key_str);
-                                self.stack.push(value);
+                                None => self.stack.push(JSValue::undefined()),
                             }
                         } else {
                             let value = self.function_prototype.borrow().get(key_str);
@@ -2520,27 +2490,10 @@ impl VM {
                 object.type_of()
             )));
         };
-        let property = object_ref.borrow().get_property_descriptor(key_string);
-        if let Some(property) = property {
-            if let Some(setter) = property.setter {
-                self.call(setter, object.clone(), vec![value])?;
-                return Ok(());
-            }
-            if property.getter.is_some() || !property.writable {
-                return Ok(());
-            }
-            if key_string == "length" && object_ref.borrow().is_array() {
-                if !object_ref.borrow_mut().set(key_string.to_string(), value) {
-                    return Err(JSError::RangeError("Invalid array length".to_string()));
-                }
-            } else {
-                object_ref.borrow_mut().set(key_string.to_string(), value);
-            }
-            update_array_length_after_index_write(&object_ref, key_index);
-            return Ok(());
-        }
-
-        if let Some(property) = inherited_property_descriptor(&object_ref, key_string) {
+        // 自身とプロトタイプチェーンを 1 パスで見る。own でも継承でも、
+        // 書き込み先は `set_str`（既存キーの更新 / なければ own を追加）で同じ。
+        let existing = object_ref.borrow().lookup_property_descriptor(key_string);
+        if let Some(property) = existing {
             if let Some(setter) = property.setter {
                 self.call(setter, object.clone(), vec![value])?;
                 return Ok(());
@@ -2559,11 +2512,11 @@ impl VM {
         }
 
         if key_string == "length" && object_ref.borrow().is_array() {
-            if !object_ref.borrow_mut().set(key_string.to_string(), value) {
+            if !object_ref.borrow_mut().set_str(key_string, value) {
                 return Err(JSError::RangeError("Invalid array length".to_string()));
             }
         } else {
-            object_ref.borrow_mut().set(key_string.to_string(), value);
+            object_ref.borrow_mut().set_str(key_string, value);
         }
         update_array_length_after_index_write(&object_ref, key_index);
         Ok(())
