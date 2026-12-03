@@ -436,23 +436,33 @@ impl JSValue {
         base: Rc<str>,
         ranges: impl IntoIterator<Item = Range<usize>>,
     ) -> impl Iterator<Item = JSValue> {
-        ranges.into_iter().map(move |range| {
-            let slice = &base[range.clone()];
-            if slice.len() <= INLINE_STR_MAX {
-                // 短いスライスは NaN-box ペイロードに直接格納（確保 0）。
-                // slice は valid UTF-8 base の char boundary 間なので
-                // inline_str_encode の不変条件を満たす。
-                return inline_str_encode(slice);
-            }
-            boxed_value(
-                JsValueKind::String,
-                BoxedPayload::StrSlice {
-                    base: Rc::clone(&base),
-                    offset: range.start,
-                    len: range.end - range.start,
-                },
-            )
-        })
+        ranges
+            .into_iter()
+            .map(move |range| Self::str_slice_from_shared(&base, range))
+    }
+
+    /// 共有ベースの 1 区間から `JSValue` を作る（[`JSValue::str_slices_from_shared`]
+    /// の 1 要素版）。
+    ///
+    /// ベースをムーブせずに借用したままスライスを作れるので、`split` のように
+    /// 「入力 `&str`（ベースの借用）を走査しながら結果を組み立てる」経路で、
+    /// 中間の `Vec<Range<usize>>` を挟まずに済む。
+    pub fn str_slice_from_shared(base: &Rc<str>, range: Range<usize>) -> JSValue {
+        let slice = &base[range.clone()];
+        if slice.len() <= INLINE_STR_MAX {
+            // 短いスライスは NaN-box ペイロードに直接格納（確保 0）。
+            // slice は valid UTF-8 base の char boundary 間なので
+            // inline_str_encode の不変条件を満たす。
+            return inline_str_encode(slice);
+        }
+        boxed_value(
+            JsValueKind::String,
+            BoxedPayload::StrSlice {
+                base: Rc::clone(base),
+                offset: range.start,
+                len: range.end - range.start,
+            },
+        )
     }
 
     // -----------------------------------------------------------------------
