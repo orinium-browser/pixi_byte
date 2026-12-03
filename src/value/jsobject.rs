@@ -75,23 +75,39 @@ fn format_index_key(index: u32, buffer: &mut [u8; 10]) -> &str {
 
 /// 配列の要素ストレージ。
 ///
-/// `length` は配列の論理的な長さであり、`elements` は実際に存在する
-/// 要素だけを保持する。巨大な `length` に対しても、実際に代入された
-/// 要素のみを保持するため、比例したメモリ確保を発生させない。
+/// `length` は配列の論理的な長さ。要素は **`Vec`（密）** に持ち、`delete` で
+/// 空いたスロットは `None`（穴）として残す。密な配列（配列リテラル、`split`、
+/// `push` で伸びる配列）では、以前の `FxHashMap<u32, JSValue>` より桁違いに
+/// 安い（ハッシュ計算も再ハッシュもない）。
+///
+/// `dense` の範囲を超えた非連番の書き込みは `sparse` マップに保持し、
+/// 巨大なインデックスへの代入で `Vec` を爆発させない。
 #[derive(Debug, Clone)]
 pub struct ArrayStorage {
     /// 配列の論理的な長さ（`0 <= length <= u32::MAX`）
     length: u32,
-    /// 実際に存在する要素。マップに存在すること自体が「要素あり」を意味し、
-    /// 値が `undefined` でも穴とは見なさない。
-    elements: FxHashMap<u32, JSValue>,
+    /// `0..dense.len()` の要素。`None` は穴（値が `undefined` でも `Some` なら存在）。
+    dense: Vec<Option<JSValue>>,
+    /// `dense` の範囲より十分に大きいインデックスの要素（疎な配列）。
+    sparse: FxHashMap<u32, JSValue>,
 }
 
 impl ArrayStorage {
     pub fn new() -> Self {
         Self {
             length: 0,
-            elements: FxHashMap::default(),
+            dense: Vec::new(),
+            sparse: FxHashMap::default(),
+        }
+    }
+
+    /// 要素数が既知のときに、再確保なしで埋められるストレージを作る。
+    /// 配列リテラルや `split` のように一度に大量の要素を入れる経路で効く。
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self {
+            length: 0,
+            dense: Vec::with_capacity(capacity),
+            sparse: FxHashMap::default(),
         }
     }
 
@@ -99,33 +115,94 @@ impl ArrayStorage {
     /// 拡張時は要素ストレージを拡張しない。
     pub fn set_length(&mut self, new_length: u32) {
         if new_length < self.length {
-            self.elements.retain(|&index, _| index < new_length);
+            let new_length = new_length as usize;
+            if self.dense.len() > new_length {
+                self.dense.truncate(new_length);
+            }
+            self.sparse
+                .retain(|&index, _| (index as usize) < new_length);
         }
         self.length = new_length;
     }
 
     /// インデックス `index` の要素を取得する。存在しない場合は `None`（穴）。
     pub fn get(&self, index: u32) -> Option<&JSValue> {
-        self.elements.get(&index)
+        match self.dense.get(index as usize) {
+            Some(slot) => slot.as_ref(),
+            None => self.sparse.get(&index),
+        }
     }
 
     /// インデックス `index` に値を設定する。
     /// `index >= length` の場合は `length` を `index + 1` に更新する。
     pub fn set(&mut self, index: u32, value: JSValue) {
-        self.elements.insert(index, value);
+        let position = index as usize;
+        if position < self.dense.len() {
+            self.dense[position] = Some(value);
+            self.drop_sparse(index);
+        } else if position == self.dense.len() {
+            self.dense.push(Some(value));
+            self.drop_sparse(index);
+        } else {
+            self.sparse.insert(index, value);
+        }
         if index >= self.length {
             self.length = index + 1;
         }
     }
 
+    fn drop_sparse(&mut self, index: u32) {
+        if !self.sparse.is_empty() {
+            self.sparse.remove(&index);
+        }
+    }
+
     /// インデックス `index` の要素を削除する。
     pub fn delete(&mut self, index: u32) -> bool {
-        self.elements.remove(&index).is_some()
+        let position = index as usize;
+        if position < self.dense.len() {
+            let existed = self.dense[position].take().is_some();
+            // 末尾にできた穴は切り詰める（削除を繰り返しても `Vec` が伸びたままにならない）
+            while matches!(self.dense.last(), Some(None)) {
+                self.dense.pop();
+            }
+            return existed;
+        }
+        self.sparse.remove(&index).is_some()
     }
 
     /// インデックス `index` の要素が存在するか。
     pub fn contains(&self, index: u32) -> bool {
-        self.elements.contains_key(&index)
+        match self.dense.get(index as usize) {
+            Some(slot) => slot.is_some(),
+            None => self.sparse.contains_key(&index),
+        }
+    }
+
+    /// 実際に存在する要素のインデックス（昇順）。
+    pub fn indices(&self) -> Vec<u32> {
+        let dense: Vec<u32> = self
+            .dense
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| slot.as_ref().map(|_| index as u32))
+            .collect();
+        let mut sparse: Vec<u32> = self.sparse.keys().copied().collect();
+        sparse.sort_unstable();
+        let mut indices = Vec::with_capacity(dense.len() + sparse.len());
+        let (mut di, mut si) = (0, 0);
+        while di < dense.len() && si < sparse.len() {
+            if dense[di] < sparse[si] {
+                indices.push(dense[di]);
+                di += 1;
+            } else {
+                indices.push(sparse[si]);
+                si += 1;
+            }
+        }
+        indices.extend_from_slice(&dense[di..]);
+        indices.extend_from_slice(&sparse[si..]);
+        indices
     }
 }
 
@@ -281,10 +358,12 @@ impl JSObject {
     /// 生成が不要になり、O(n) の move だけで済みます。
     pub fn with_elements(elements: Vec<JSValue>) -> Self {
         crate::census::object_created();
-        let mut storage = ArrayStorage::new();
+        let length = elements.len() as u32;
+        let mut storage = ArrayStorage::with_capacity(elements.len());
         for (index, value) in elements.into_iter().enumerate() {
             storage.set(index as u32, value);
         }
+        debug_assert_eq!(storage.length, length);
         Self {
             properties: Rc::new(RefCell::new(FxHashMap::default())),
             elements: Some(Rc::new(RefCell::new(storage))),
@@ -643,10 +722,8 @@ impl JSObject {
             .collect();
         // 配列要素はプロパティマップに無いものだけ追加する（上書き済み要素の二重列挙を防ぐ）
         if let Some(elements) = &self.elements {
-            let elements = elements.borrow();
+            let indices = elements.borrow().indices();
             let props = self.properties.borrow();
-            let mut indices: Vec<u32> = elements.elements.keys().copied().collect();
-            indices.sort_unstable();
             for index in indices {
                 // キー文字列は contains_key と push で共通利用（二重アロケーションを回避）
                 let key = index.to_string();
@@ -665,10 +742,8 @@ impl JSObject {
             names.push("length".to_string());
         }
         if let Some(elements) = &self.elements {
-            let elements = elements.borrow();
+            let indices = elements.borrow().indices();
             let props = self.properties.borrow();
-            let mut indices: Vec<u32> = elements.elements.keys().copied().collect();
-            indices.sort_unstable();
             for index in indices {
                 // キー文字列は contains_key と push で共通利用（二重アロケーションを回避）
                 let key = index.to_string();
