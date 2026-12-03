@@ -527,9 +527,20 @@ impl JSObject {
     }
 
     /// 指定したキーに値を設定します。既存のデータプロパティが writable でない場合は false を返します。
+    ///
+    /// キー文字列をすでに借用で持っている呼び出し側（VM のプロパティ書き込み）は
+    /// [`JSObject::set_str`] を使う。既存キーの更新では `String` を確保しない。
     pub fn set(&mut self, key: String, value: JSValue) -> bool {
+        self.set_str(&key, value)
+    }
+
+    /// [`JSObject::set`] の `&str` 版。
+    ///
+    /// 既存プロパティの更新はハッシュ探索のみで済み、`String` を複製しない。
+    /// 新しいキーを追加するときだけ所有権を得るために確保する。
+    pub fn set_str(&mut self, key: &str, value: JSValue) -> bool {
         // 既存のプロパティを確認（defineProperty 等で上書きされた要素もここで優先される）
-        if let Some(prop) = self.properties.borrow_mut().get_mut(&key) {
+        if let Some(prop) = self.properties.borrow_mut().get_mut(key) {
             if !prop.writable {
                 return false; // 書き込み不可
             }
@@ -546,7 +557,7 @@ impl JSObject {
         }
 
         // 配列要素ストレージへの書き込み
-        if let Some(index) = canonical_array_index(&key)
+        if let Some(index) = canonical_array_index(key)
             && let Some(elements) = &self.elements
         {
             let mut elements = elements.borrow_mut();
@@ -564,7 +575,7 @@ impl JSObject {
 
         self.properties
             .borrow_mut()
-            .insert(key, Property::data(value));
+            .insert(key.to_owned(), Property::data(value));
         true
     }
 
@@ -908,6 +919,33 @@ impl JSObject {
             return self.array_length_descriptor();
         }
         self.element_property_descriptor(key)
+    }
+
+    /// 自身とプロトタイプチェーンを 1 パスで辿り、最初に見つかった
+    /// プロパティディスクリプタを返します。
+    ///
+    /// [`JSObject::get_property_descriptor`] + 継承チェーンの再探索を分けて
+    /// 行うと、1 回のプロパティ読みでハッシュマップを 3〜4 回引くことになる。
+    pub fn lookup_property_descriptor(&self, key: &str) -> Option<Property> {
+        let own = {
+            let properties = self.properties.borrow();
+            properties.get(key).cloned()
+        };
+        if let Some(prop) = own {
+            return Some(prop);
+        }
+        if key == "length"
+            && let Some(descriptor) = self.array_length_descriptor()
+        {
+            return Some(descriptor);
+        }
+        if let Some(prop) = self.element_property_descriptor(key) {
+            return Some(prop);
+        }
+        match &self.prototype {
+            Some(prototype) => prototype.borrow().lookup_property_descriptor(key),
+            None => None,
+        }
     }
 
     /// Value of own property `key` (clone), if present.
