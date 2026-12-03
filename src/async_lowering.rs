@@ -246,8 +246,8 @@ fn lower_await(body: &str, tokens: &[Token], byte_at: &[usize], await_at: usize)
     if scan.statement_like {
         return None;
     }
-    let expr = body[byte_at[tokens[await_at].span.end]..byte_at[tokens[scan.commas[0]].span.start]]
-        .trim();
+    let expr =
+        body[byte_at[tokens[await_at].span.end]..byte_at[tokens[scan.commas[0]].span.start]].trim();
     if expr.is_empty() {
         return None;
     }
