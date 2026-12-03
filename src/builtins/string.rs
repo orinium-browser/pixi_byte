@@ -1,7 +1,6 @@
 //! Minimal String constructor and prototype methods.
 
 use std::cell::RefCell;
-use std::iter::once;
 use std::rc::Rc;
 
 use crate::builtins::regexp;
@@ -232,45 +231,51 @@ fn string_split(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     // 共有ベースが手元にあるので、追加コピーを経由せず1要素の StrSlice を作れる。
     let full_range = base_offset..base_offset + input.len();
 
-    let parts: Vec<JSValue> = match args.get(1) {
-        None => JSValue::str_slices_from_shared(Rc::clone(&base), once(full_range)).collect(),
+    // 各要素は共有ベースを指す `StrSlice`（または短い場合はインライン）として直接
+    // 組み立てる。以前は先に `Vec<Range<usize>>` を作ってから変換していたため、
+    // 分割数の倍のメモリを書き込んでいた。
+    let input_ptr = input.as_ptr() as usize;
+    let mut parts: Vec<JSValue> = Vec::new();
+    match args.get(1) {
+        None => parts.push(JSValue::str_slice_from_shared(&base, full_range)),
         Some(value) => match value.kind() {
             JsValueKind::Undefined => {
-                JSValue::str_slices_from_shared(Rc::clone(&base), once(full_range)).collect()
+                parts.push(JSValue::str_slice_from_shared(&base, full_range));
             }
             JsValueKind::Object if regexp::is_regexp(&value.as_object().unwrap()) => {
-                let ranges: Vec<_> = regexp::compile(&value.as_object().unwrap())?
+                for (start, end) in regexp::compile(&value.as_object().unwrap())?
                     .split(input)
                     .into_iter()
                     .take(limit)
-                    .map(|(start, end)| base_offset + start..base_offset + end)
-                    .collect();
-                JSValue::str_slices_from_shared(base, ranges).collect()
+                {
+                    parts.push(JSValue::str_slice_from_shared(
+                        &base,
+                        base_offset + start..base_offset + end,
+                    ));
+                }
             }
             _ => {
                 let separator = value.to_string();
 
                 if separator.is_empty() {
-                    let ranges: Vec<_> = input
-                        .char_indices()
-                        .take(limit)
-                        .map(|(index, c)| base_offset + index..base_offset + index + c.len_utf8())
-                        .collect();
-                    JSValue::str_slices_from_shared(base, ranges).collect()
+                    for (index, c) in input.char_indices().take(limit) {
+                        parts.push(JSValue::str_slice_from_shared(
+                            &base,
+                            base_offset + index..base_offset + index + c.len_utf8(),
+                        ));
+                    }
                 } else {
-                    let ranges: Vec<_> = input
-                        .split(&separator)
-                        .take(limit)
-                        .map(|part| {
-                            let start = part.as_ptr() as usize - input.as_ptr() as usize;
-                            base_offset + start..base_offset + start + part.len()
-                        })
-                        .collect();
-                    JSValue::str_slices_from_shared(base, ranges).collect()
+                    for part in input.split(&separator).take(limit) {
+                        let start = part.as_ptr() as usize - input_ptr;
+                        parts.push(JSValue::str_slice_from_shared(
+                            &base,
+                            base_offset + start..base_offset + start + part.len(),
+                        ));
+                    }
                 }
             }
         },
-    };
+    }
 
     Ok(vm.array_from_values(parts))
 }
