@@ -9,7 +9,7 @@ fn bench_execution(c: &mut Criterion, name: &str, source: &str, iterations: usiz
         let mut engine = black_box(JSEngine::new());
         b.iter(|| {
             for _ in 0..iterations {
-                black_box(engine.execute(&chunk)).unwrap();
+                black_box(engine.execute(&chunk, None)).unwrap();
             }
         });
     });

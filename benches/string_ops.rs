@@ -58,7 +58,7 @@ fn benchmark_string_concat(c: &mut Criterion) {
             let chunk = engine.compile(&source).expect("workload must compile");
             let expected = (loops * SEGMENT_LEN).to_string();
             b.iter(|| {
-                let result = black_box(engine.execute(&chunk)).expect("workload must run");
+                let result = black_box(engine.execute(&chunk, None)).expect("workload must run");
                 assert_eq!(result.to_string(), expected, "workload result mismatch");
             });
         });
@@ -84,7 +84,8 @@ fn benchmark_string_split(c: &mut Criterion) {
                 let chunk = engine.compile(&source).expect("workload must compile");
                 let expected = split_expected(concat_loops, split_loops);
                 b.iter(|| {
-                    let result = black_box(engine.execute(&chunk)).expect("workload must run");
+                    let result =
+                        black_box(engine.execute(&chunk, None)).expect("workload must run");
                     assert_eq!(result.to_string(), expected, "workload result mismatch");
                 });
             },
@@ -124,7 +125,7 @@ fn benchmark_string_chars(c: &mut Criterion) {
             let chunk = engine.compile(&source).expect("workload must compile");
             let expected = chars_expected(loops);
             b.iter(|| {
-                let result = black_box(engine.execute(&chunk)).expect("workload must run");
+                let result = black_box(engine.execute(&chunk, None)).expect("workload must run");
                 assert_eq!(result.to_string(), expected, "workload result mismatch");
             });
         });
