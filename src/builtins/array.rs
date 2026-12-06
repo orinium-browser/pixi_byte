@@ -1019,18 +1019,32 @@ fn array_constructor(
     vm: &mut crate::vm::VM,
     args: Vec<JSValue>,
 ) -> crate::error::JSResult<JSValue> {
+    let this_proto = if !vm.current_new_target().is_undefined() {
+        args.first()
+            .and_then(|value| value.as_object())
+            .and_then(|object| object.borrow().get_prototype())
+    } else {
+        None
+    };
     let values: Vec<_> = args.into_iter().skip(1).collect();
-    if values.len() == 1 && values[0].is_number() {
+    let array = if values.len() == 1 && values[0].is_number() {
         let length = values[0].as_number().unwrap();
         if length.is_finite() && length >= 0.0 && length.fract() == 0.0 {
-            return Ok(vm.array_from_values(vec![JSValue::undefined(); length as usize]));
+            vm.array_from_values(vec![JSValue::undefined(); length as usize])
         } else {
             return Err(crate::error::JSError::RangeError(
                 "Invalid array length".to_string(),
             ));
         }
+    } else {
+        vm.array_from_values(values)
+    };
+    if let Some(proto) = this_proto
+        && let Some(object) = array.as_object()
+    {
+        object.borrow_mut().set_prototype(Some(proto));
     }
-    Ok(vm.array_from_values(values))
+    Ok(array)
 }
 
 pub fn install(global: &Rc<RefCell<JSObject>>) {
