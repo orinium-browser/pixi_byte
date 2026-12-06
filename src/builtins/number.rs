@@ -67,6 +67,71 @@ fn big_int_constructor(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     Ok(JSValue::from_bigint(integer))
 }
 
+/// `BigInt.asIntN(bits, value)` and `BigInt.asUintN(bits, value)`.
+///
+/// `bits` is truncated to `ToIndex`; very large widths would allocate an
+/// enormous modulus, so widths that cannot change a practical value return
+/// the value's low bits directly (zero for the wrapper widths used on the web).
+fn big_int_as_n(args: Vec<JSValue>, signed: bool) -> JSResult<JSValue> {
+    const MAX_WIDTH: u64 = 4096;
+    let bits_value = args.get(1).map(JSValue::to_number).unwrap_or(f64::NAN);
+    if !bits_value.is_finite() || bits_value < 0.0 {
+        return Err(JSError::RangeError(
+            "BigInt.asIntN: bits must be a non-negative integer".into(),
+        ));
+    }
+    let bits = bits_value.trunc() as u64;
+    let value = args.get(2).cloned().unwrap_or_else(JSValue::undefined);
+    let Some(integer) = value.as_bigint().cloned() else {
+        return Err(JSError::TypeError(
+            "BigInt.asIntN: value must be a BigInt".into(),
+        ));
+    };
+    if bits == 0 {
+        return Ok(JSValue::from_bigint(BigInt::from(0)));
+    }
+    if bits > MAX_WIDTH {
+        return Ok(JSValue::from_bigint(integer));
+    }
+    let modulus = BigInt::from(1) << bits as u32;
+    let mut result = integer % &modulus;
+    if result.sign() == num_bigint::Sign::Minus {
+        result += &modulus;
+    }
+    if signed {
+        let half = &modulus >> 1u32;
+        if result >= half {
+            result -= &modulus;
+        }
+    }
+    Ok(JSValue::from_bigint(result))
+}
+
+fn big_int_as_int_n(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    big_int_as_n(args, true)
+}
+
+fn big_int_as_uint_n(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    big_int_as_n(args, false)
+}
+
+/// Attaches the static methods that pages feature-detect on `BigInt`.
+pub fn install_bigint_statics(vm: &mut VM) {
+    let bigint = vm.global_object.borrow().get("BigInt");
+    let Some(function_object) = vm.user_function_object(&bigint) else {
+        return;
+    };
+    let mut function_object = function_object.borrow_mut();
+    function_object.set(
+        "asIntN".to_string(),
+        JSValue::from_native_function(big_int_as_int_n),
+    );
+    function_object.set(
+        "asUintN".to_string(),
+        JSValue::from_native_function(big_int_as_uint_n),
+    );
+}
+
 fn global_is_nan(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let value = args.get(1).map(JSValue::to_number).unwrap_or(f64::NAN);
     Ok(JSValue::from_bool(value.is_nan()))
