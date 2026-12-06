@@ -461,6 +461,12 @@ impl Parser {
                 }
             }
             TokenKind::Export => self.parse_export_declaration(),
+            TokenKind::Else => {
+                // `else` は `if` の一部としてのみ現れるべきだが、minified コード等で
+                // 文レベルに取りこぼされることがある。スキップして継続。
+                self.advance()?;
+                Ok(Statement::Empty)
+            }
             _ => {
                 let expr = self.parse_expression()?;
                 self.consume_semicolon()?;
