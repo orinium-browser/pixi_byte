@@ -14,15 +14,25 @@ const ITERATOR_INDEX: &str = "__collection_iterator_index";
 const ITERATOR_KIND: &str = "__collection_iterator_kind";
 
 fn receiver(args: &[JSValue], method: &str) -> JSResult<Rc<RefCell<JSObject>>> {
-    match args.first() {
-        Some(value) if value.clone().is_object() => {
-            let object = value.as_object().unwrap();
-            if object.borrow().has_own_property(COUNT) {
-                return Ok(object);
-            }
-            Err(JSError::TypeError(format!("{method}: invalid receiver")))
+    let Some(object) = args.first().and_then(JSValue::as_object) else {
+        return Err(JSError::TypeError(format!("{method}: invalid receiver")));
+    };
+    // A Proxy whose target is a collection forwards the call with the proxy as
+    // `this` (Vue's reactive collections do exactly that), so look through the
+    // proxy to the collection that owns the entries.
+    let mut current = object;
+    loop {
+        if current.borrow().has_own_property(COUNT) {
+            return Ok(current);
         }
-        _ => Err(JSError::TypeError(format!("{method}: invalid receiver"))),
+        let target = current
+            .borrow()
+            .get(crate::builtins::proxy::PROXY_TARGET)
+            .as_object();
+        match target {
+            Some(target) => current = target,
+            None => return Err(JSError::TypeError(format!("{method}: invalid receiver"))),
+        }
     }
 }
 
@@ -87,6 +97,23 @@ fn insert(object: &Rc<RefCell<JSObject>>, key: JSValue, value: JSValue) {
     object.set(COUNT.to_string(), JSValue::from_number((index + 1) as f64));
 }
 
+fn initialize_collection(
+    vm: &VM,
+    receiver: Option<&JSValue>,
+    constructor_name: &str,
+) -> Rc<RefCell<JSObject>> {
+    if !vm.current_new_target().is_undefined()
+        && let Some(object) = receiver.and_then(|v| v.as_object())
+        && !object.borrow().has_own_property(COUNT)
+    {
+        object
+            .borrow_mut()
+            .set(COUNT.to_string(), JSValue::from_number(0.0));
+        return object;
+    }
+    create_collection(vm, constructor_name)
+}
+
 fn create_collection(vm: &VM, constructor_name: &str) -> Rc<RefCell<JSObject>> {
     let prototype = vm
         .global_object
@@ -141,7 +168,7 @@ fn is_callable(value: &JSValue) -> bool {
 }
 
 fn set_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let set = create_collection(vm, "Set");
+    let set = initialize_collection(vm, args.first(), "Set");
     if let Some(iterable) = args.get(1) {
         for value in iterable_values(vm, iterable)? {
             insert(&set, value.clone(), value);
@@ -151,7 +178,7 @@ fn set_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
 }
 
 fn weak_set_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let set = create_collection(vm, "WeakSet");
+    let set = initialize_collection(vm, args.first(), "WeakSet");
     if let Some(iterable) = args.get(1) {
         for value in iterable_values(vm, iterable)? {
             insert(&set, value.clone(), value);
@@ -184,6 +211,22 @@ fn collection_delete(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
         JSValue::from_bool(false),
     );
     Ok(JSValue::from_bool(true))
+}
+
+fn collection_clear(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    let collection = receiver(&args, "collection.clear")?;
+    let total = count(&collection);
+    let mut obj = collection.borrow_mut();
+    for index in 0..total {
+        obj.set(
+            format!("__collection_present_{index}"),
+            JSValue::from_bool(false),
+        );
+        obj.set(format!("__collection_key_{index}"), JSValue::undefined());
+        obj.set(format!("__collection_value_{index}"), JSValue::undefined());
+    }
+    obj.set(COUNT.to_string(), JSValue::from_number(0.0));
+    Ok(JSValue::undefined())
 }
 
 fn set_for_each(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
@@ -355,7 +398,7 @@ fn map_entries(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
 }
 
 fn map_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let map = create_collection(vm, "Map");
+    let map = initialize_collection(vm, args.first(), "Map");
     if let Some(iterable) = args.get(1) {
         for entry in iterable_values(vm, iterable)? {
             let entry_object = entry.as_object().ok_or_else(|| {
@@ -372,7 +415,7 @@ fn map_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
 }
 
 fn weak_map_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let map = create_collection(vm, "WeakMap");
+    let map = initialize_collection(vm, args.first(), "WeakMap");
     if let Some(iterable) = args.get(1) {
         for entry in iterable_values(vm, iterable)? {
             let entry_object = entry.as_object().ok_or_else(|| {
@@ -431,18 +474,41 @@ fn map_get(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
         .unwrap_or(JSValue::undefined()))
 }
 
+fn collection_call_requires_new(_vm: &mut VM, _args: Vec<JSValue>) -> JSResult<JSValue> {
+    Err(JSError::TypeError(
+        "Collection constructor requires 'new'".to_string(),
+    ))
+}
+
 fn constructor(
     prototype: JSObject,
     construct: crate::value::jsvalue::NativeFunctionType,
-) -> JSObject {
+) -> Rc<RefCell<JSObject>> {
+    let prototype = Rc::new(RefCell::new(prototype));
     let mut constructor = JSObject::new();
+    constructor.set(
+        "__call__".to_string(),
+        JSValue::from_native_function(collection_call_requires_new),
+    );
     constructor.set(
         "__construct__".to_string(),
         JSValue::from_native_function(construct),
     );
     constructor.set(
         "prototype".to_string(),
-        JSValue::from_object(Rc::new(RefCell::new(prototype))),
+        JSValue::from_object(Rc::clone(&prototype)),
+    );
+    let constructor = Rc::new(RefCell::new(constructor));
+    prototype.borrow_mut().define_property(
+        "constructor".to_string(),
+        Property {
+            value: JSValue::from_object(Rc::clone(&constructor)),
+            enumerable: false,
+            writable: true,
+            configurable: true,
+            getter: None,
+            setter: None,
+        },
     );
     constructor
 }
@@ -480,6 +546,10 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
         "delete".to_string(),
         JSValue::from_native_function(collection_delete),
     );
+    set_prototype.set(
+        "clear".to_string(),
+        JSValue::from_native_function(collection_clear),
+    );
     let mut map_prototype = JSObject::new();
     map_prototype.define_property("size".to_string(), size_property());
     map_prototype.set("set".to_string(), JSValue::from_native_function(map_set));
@@ -509,6 +579,10 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
         "delete".to_string(),
         JSValue::from_native_function(collection_delete),
     );
+    map_prototype.set(
+        "clear".to_string(),
+        JSValue::from_native_function(collection_clear),
+    );
     let mut weak_map_prototype = JSObject::new();
     weak_map_prototype.set(
         "set".to_string(),
@@ -537,30 +611,18 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
 
     global.borrow_mut().set(
         "Set".to_string(),
-        JSValue::from_object(Rc::new(RefCell::new(constructor(
-            set_prototype,
-            set_constructor,
-        )))),
+        JSValue::from_object(constructor(set_prototype, set_constructor)),
     );
     global.borrow_mut().set(
         "WeakSet".to_string(),
-        JSValue::from_object(Rc::new(RefCell::new(constructor(
-            weak_set_prototype,
-            weak_set_constructor,
-        )))),
+        JSValue::from_object(constructor(weak_set_prototype, weak_set_constructor)),
     );
     global.borrow_mut().set(
         "Map".to_string(),
-        JSValue::from_object(Rc::new(RefCell::new(constructor(
-            map_prototype,
-            map_constructor,
-        )))),
+        JSValue::from_object(constructor(map_prototype, map_constructor)),
     );
     global.borrow_mut().set(
         "WeakMap".to_string(),
-        JSValue::from_object(Rc::new(RefCell::new(constructor(
-            weak_map_prototype,
-            weak_map_constructor,
-        )))),
+        JSValue::from_object(constructor(weak_map_prototype, weak_map_constructor)),
     );
 }
