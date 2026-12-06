@@ -1676,15 +1676,23 @@ impl Compiler {
                 }
             }
             Expression::MetaProperty { meta, property } => {
-                if matches!(meta, crate::parser::MetaPropertyKind::NewTarget)
-                    && property == "target"
-                {
-                    let name = self.intern_name("__pixi_new_target")?;
-                    self.chunk.emit(Opcode::LoadVar(name));
-                } else {
-                    return Err(JSError::InternalError(format!(
-                        "unsupported meta property: {meta:?}.{property}"
-                    )));
+                match meta {
+                    crate::parser::MetaPropertyKind::NewTarget if property == "target" => {
+                        let name = self.intern_name("__pixi_new_target")?;
+                        self.chunk.emit(Opcode::LoadVar(name));
+                    }
+                    // `import.meta` reads a host-maintained global object so the
+                    // URL can follow the script being evaluated: bundled module
+                    // code uses `new URL(asset, import.meta.url)`.
+                    crate::parser::MetaPropertyKind::ImportMeta if property == "meta" => {
+                        let name = self.intern_name(crate::vm::VM::IMPORT_META_GLOBAL)?;
+                        self.chunk.emit(Opcode::LoadVar(name));
+                    }
+                    _ => {
+                        return Err(JSError::InternalError(format!(
+                            "unsupported meta property: {meta:?}.{property}"
+                        )));
+                    }
                 }
             }
             Expression::Function {
