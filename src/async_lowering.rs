@@ -38,8 +38,9 @@ pub(crate) fn lower_async_await(source: &str) -> String {
         let body_start = byte_at[tokens[open].span.end];
         let body_end = byte_at[tokens[close].span.start];
         let body = &source[body_start..body_end];
-        if let Some(lowered) = lower_body(body) {
-            replacements.push((body_start, body_end, lowered));
+        match lower_body(body).or_else(|| wrap_awaitless_body(body)) {
+            Some(lowered) => replacements.push((body_start, body_end, lowered)),
+            None => {}
         }
         index = close + 1;
     }
@@ -51,6 +52,24 @@ pub(crate) fn lower_async_await(source: &str) -> String {
         output.replace_range(start..end, &replacement);
     }
     output
+}
+
+/// Wraps a body that has no `await` at all so the function still returns a
+/// promise: the pass only rewrites awaited constructs, and an async function
+/// must resolve to a promise even when it completes synchronously.
+fn wrap_awaitless_body(body: &str) -> Option<String> {
+    let tokens: Vec<Token> = Lexer::new(body).filter_map(Result::ok).collect();
+    if tokens
+        .iter()
+        .any(|token| matches!(token.kind, TokenKind::Await))
+    {
+        // Bodies with awaits are the continuation pass's job; leaving them
+        // untouched keeps the current (conservative) behaviour.
+        return None;
+    }
+    Some(format!(
+        "return Promise.resolve().then(() => {{{body}}});"
+    ))
 }
 
 /// Byte offset of every character index (plus the source length).
