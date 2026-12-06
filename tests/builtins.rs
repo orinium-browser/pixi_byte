@@ -902,6 +902,49 @@ fn eval(code: &str) -> String {
     }
 }
 
+fn map_and_set_support_typeof_clear_and_reflect_construct_subclassing() {
+    let mut engine = JSEngine::new();
+    let result = engine
+        .eval(
+            r#"
+            function SubMap() {
+                const instance = Reflect.construct(Map, [], this.constructor);
+                return instance;
+            }
+            SubMap.prototype = Object.create(Map.prototype);
+            SubMap.prototype.constructor = SubMap;
+            SubMap.prototype.tag = function () { return "sub"; };
+
+            const sub = new SubMap();
+            sub.set("a", 1);
+            const beforeClear = sub.size === 1 && sub.get("a") === 1 && sub.tag() === "sub" &&
+                (sub instanceof SubMap) && (sub instanceof Map);
+            sub.clear();
+            const afterClear = sub.size === 0 && !sub.has("a");
+
+            const set = new Set([1, 2]);
+            set.clear();
+            const setCleared = set.size === 0 && !set.has(1);
+
+            function SubTarget() {}
+            SubTarget.prototype.marker = 42;
+            const custom = Reflect.construct(function () {}, [], SubTarget);
+
+            typeof Map === "function" &&
+                typeof Set === "function" &&
+                typeof WeakMap === "function" &&
+                typeof WeakSet === "function" &&
+                beforeClear &&
+                afterClear &&
+                setCleared &&
+                custom instanceof SubTarget &&
+                custom.marker === 42;
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, JSValue::from_bool(true));
+}
+
 fn repl_dup_flag() {
     // The dedupe helper `([\s\S])(?=[\s\S]*\1)` uses a lookahead + backreference,
     // which the linear-time `regex` crate cannot compile. The `fancy-regex`
@@ -1048,6 +1091,7 @@ fn suite_map_set_3() {
     array_spread_consumes_set_values();
     map_iterators_expose_keys_values_and_entries();
     weak_map_supports_object_keys_without_iteration();
+    map_and_set_support_typeof_clear_and_reflect_construct_subclassing();
 }
 
 #[test]
