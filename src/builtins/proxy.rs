@@ -6,7 +6,7 @@ use crate::vm::VM;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-const PROXY_TARGET: &str = "__proxy_target__";
+pub(crate) const PROXY_TARGET: &str = "__proxy_target__";
 const PROXY_HANDLER: &str = "__proxy_handler__";
 
 fn is_object_or_callable(value: &JSValue) -> bool {
