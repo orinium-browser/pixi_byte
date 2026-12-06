@@ -1,1 +1,1 @@
-window.SIDEBAR_ITEMS = {"mod":["inst","optimize"],"struct":["VM","VmDiagnostics"]};
+window.SIDEBAR_ITEMS = {"fn":["dump_code_window"],"mod":["inst","optimize"],"struct":["VM","VmDiagnostics"]};
