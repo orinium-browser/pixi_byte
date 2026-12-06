@@ -277,7 +277,7 @@ impl VM {
             None,
         );
 
-        Self {
+        let mut vm = Self {
             stack: Vec::new(),
             frames: vec![global_frame],
             global_object: global_rc,
@@ -296,7 +296,33 @@ impl VM {
             host: None,
             construct_new_target: JSValue::undefined(),
             jobs: VecDeque::new(),
+        };
+        crate::builtins::number::install_bigint_statics(&mut vm);
+        // `import.meta` must be readable before any host script runs.
+        vm.set_import_meta_url("about:blank");
+        vm
+    }
+
+    /// Global object that backs the `import.meta` expression.
+    pub const IMPORT_META_GLOBAL: &str = "__pixi_import_meta";
+
+    /// Points `import.meta.url` at `url` for the script about to be evaluated.
+    ///
+    /// The object identity is stable, so code that captured `import.meta` keeps
+    /// seeing the URL of the script that is running now.
+    pub fn set_import_meta_url(&mut self, url: &str) {
+        let url_value = JSValue::from_string(url.to_string());
+        let existing = self.global_object.borrow().get(Self::IMPORT_META_GLOBAL);
+        if let Some(object) = existing.as_object() {
+            object.borrow_mut().set("url".to_string(), url_value);
+            return;
         }
+        let mut object = JSObject::with_prototype(Some(Rc::clone(&self.object_prototype)));
+        object.set("url".to_string(), url_value);
+        self.global_object.borrow_mut().set(
+            Self::IMPORT_META_GLOBAL.to_string(),
+            JSValue::from_object(Rc::new(RefCell::new(object))),
+        );
     }
 
     /// Enqueues a callable job for the next host microtask checkpoint.
@@ -739,6 +765,9 @@ impl VM {
                         self.redirect_exception(error, &mut handlers, &mut pending_finally, &mut pc)
                     {
                         if self.last_error_pc.is_none() {
+                            if std::env::var_os("PIXI_ERR_DUMP").is_some() {
+                                crate::vm::dump_code_window(chunk, vm_code, pc.saturating_sub(1));
+                            }
                             self.last_error_pc = Some(pc);
                             // Record the function name of the innermost frame
                             // (the actual origin of the error).
@@ -2456,6 +2485,19 @@ impl VM {
             .ok_or_else(|| JSError::InternalError("Stack underflow".to_string()))
     }
 
+    /// Sets `target[key] = value` honouring accessors, writability and the
+    /// prototype chain. Host-provided `Reflect.set` routes through this so it
+    /// behaves like the engine's own property writes.
+    pub fn set_property(
+        &mut self,
+        target: &JSValue,
+        key: JSValue,
+        value: JSValue,
+    ) -> JSResult<()> {
+        let mut key_scratch = String::new();
+        self.set_object_property(target, key, value, &mut key_scratch)
+    }
+
     fn set_object_property(
         &mut self,
         object: &JSValue,
@@ -2592,7 +2634,8 @@ impl VM {
 
     fn object_fallback_property(&mut self, object: &Rc<RefCell<JSObject>>, key: &str) -> JSValue {
         let mut callable = object.borrow().get("__call__");
-        let is_callable = !callable.is_undefined();
+        let is_callable =
+            !callable.is_undefined() || !object.borrow().get("__construct__").is_undefined();
         if is_callable {
             while let Some(bound) = callable.as_bound_function() {
                 callable = (*bound.target).clone();
@@ -2633,10 +2676,23 @@ impl VM {
     fn construct_value(
         &mut self,
         constructor: JSValue,
-        mut args: Vec<JSValue>,
+        args: Vec<JSValue>,
         constructor_name: Option<&str>,
     ) -> JSResult<JSValue> {
-        let new_target = constructor.clone();
+        self.construct_with_new_target(constructor, args, None, constructor_name)
+    }
+
+    pub(crate) fn construct_with_new_target(
+        &mut self,
+        constructor: JSValue,
+        mut args: Vec<JSValue>,
+        explicit_new_target: Option<JSValue>,
+        constructor_name: Option<&str>,
+    ) -> JSResult<JSValue> {
+        let new_target = explicit_new_target
+            .as_ref()
+            .cloned()
+            .unwrap_or_else(|| constructor.clone());
         let mut constructor_target = constructor.clone();
         while let Some(bound) = constructor_target.as_bound_function() {
             let mut combined = bound.bound_args.clone();
@@ -2714,15 +2770,31 @@ impl VM {
                 "arrow function is not a constructor".to_string(),
             ));
         }
+        let new_target_prototype = explicit_new_target
+            .as_ref()
+            .filter(|nt| !nt.strict_equals(&constructor))
+            .and_then(|nt| match nt.kind() {
+                JsValueKind::Function => self
+                    .user_function_object(nt)
+                    .and_then(|properties| properties.borrow().get("prototype").as_object()),
+                JsValueKind::Object => nt
+                    .as_object()
+                    .and_then(|object| object.borrow().get("prototype").as_object()),
+                _ => None,
+            });
         let callable_prototype = self
             .user_function_object(&callable)
             .and_then(|properties| properties.borrow().get("prototype").as_object());
-        let prototype = callable_prototype
+        let prototype = new_target_prototype
+            .or(callable_prototype)
             .or(direct_prototype)
             .or_else(|| Some(Rc::clone(&self.object_prototype)));
         let this = JSValue::from_object(Rc::new(RefCell::new(JSObject::with_prototype(prototype))));
-        self.construct_new_target = new_target.clone();
-        let result = self.call_with_new_target(callable, this.clone(), args, new_target)?;
+        let previous_new_target =
+            std::mem::replace(&mut self.construct_new_target, new_target.clone());
+        let result = self.call_with_new_target(callable, this.clone(), args, new_target);
+        self.construct_new_target = previous_new_target;
+        let result = result?;
         Ok(match result.kind() {
             JsValueKind::Object
             | JsValueKind::Function
@@ -2797,7 +2869,10 @@ impl VM {
 
                 all.extend(args);
                 let previous_count = self.native_arg_count.replace(real_arg_count);
+                let previous_new_target =
+                    std::mem::replace(&mut self.construct_new_target, new_target);
                 let result = f(self, all);
+                self.construct_new_target = previous_new_target;
                 self.native_arg_count = previous_count;
                 result
             }
@@ -3607,4 +3682,36 @@ fn to_int32(value: f64) -> i32 {
         return value as i32;
     }
     to_uint32(value) as i32
+}
+
+/// Prints a window of optimized bytecode around `center` with interned names and
+/// string constants resolved. Diagnostic only (`PIXI_ERR_DUMP=1`).
+pub fn dump_code_window(chunk: &BytecodeChunk, code: &[Opcode], center: usize) {
+    let start = center.saturating_sub(14);
+    let end = (center + 4).min(code.len());
+    eprintln!("[pixi-dump] pc={center} window {start}..{end}");
+    let intern = chunk.intern.borrow();
+    for index in start..end {
+        let opcode = &code[index];
+        let detail = match opcode {
+            Opcode::LoadVar(name) | Opcode::StoreVar(name) | Opcode::LoadVarGetIndex(name) => {
+                format!(" name={}", intern.name(*name))
+            }
+            Opcode::LoadConst(index) => format!(
+                " const={}",
+                chunk
+                    .constants
+                    .get(*index)
+                    .map(|value| value.to_console_string())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(80)
+                    .collect::<String>()
+            ),
+            Opcode::Construct(_, name) => format!(" construct={name:?}"),
+            _ => String::new(),
+        };
+        let marker = if index == center { ">>" } else { "  " };
+        eprintln!("[pixi-dump] {marker} {index:5} {opcode:?}{detail}");
+    }
 }
