@@ -958,25 +958,32 @@ impl VM {
             }
             Opcode::StoreVar(name) => {
                 if let Some(value) = self.stack.pop() {
-                    // 既存のスコープチェーンに存在すれば set、なければ現在の env に define
+                    // An unresolved name in sloppy mode is a global object
+                    // property, whichever scope the assignment runs in.
                     if !self.current_env().borrow().set(*name, value.clone()) {
-                        let is_global = self.current_env().borrow().outer().is_none();
-                        if is_global {
-                            let intern = chunk.intern.borrow();
-                            let name_str = intern.name(*name);
-                            self.global_object.borrow_mut().set_str(name_str, value);
-                        } else {
-                            let intern = chunk.intern.borrow();
-                            let name_str = intern.name(*name);
-                            if self.global_object.borrow().has_property(name_str) {
-                                self.global_object.borrow_mut().set_str(name_str, value);
-                            } else {
-                                self.current_env().borrow().define(*name, value);
-                            }
-                        }
+                        let intern = chunk.intern.borrow();
+                        let name_str = intern.name(*name);
+                        self.global_object.borrow_mut().set_str(name_str, value);
                     }
                 } else {
                     return Err(JSError::InternalError("Stack underflow".to_string()));
+                }
+            }
+            Opcode::StoreVarStrict(name) => {
+                let value = self
+                    .stack
+                    .pop()
+                    .ok_or_else(|| JSError::InternalError("Stack underflow".to_string()))?;
+                if !self.current_env().borrow().set(*name, value.clone()) {
+                    let intern = chunk.intern.borrow();
+                    let name_str = intern.name(*name);
+                    if self.global_object.borrow().has_property(name_str) {
+                        self.global_object.borrow_mut().set_str(name_str, value);
+                    } else {
+                        return Err(JSError::ReferenceError(format!(
+                            "{name_str} is not defined"
+                        )));
+                    }
                 }
             }
             Opcode::DefineVar(name) => {
@@ -4104,10 +4111,12 @@ pub fn dump_code_window(chunk: &BytecodeChunk, code: &[Opcode], center: usize) {
     let end = (center + 4).min(code.len());
     eprintln!("[pixi-dump] pc={center} window {start}..{end}");
     let intern = chunk.intern.borrow();
-    for index in start..end {
-        let opcode = &code[index];
+    for (index, opcode) in code.iter().enumerate().take(end).skip(start) {
         let detail = match opcode {
-            Opcode::LoadVar(name) | Opcode::StoreVar(name) | Opcode::LoadVarGetIndex(name) => {
+            Opcode::LoadVar(name)
+            | Opcode::StoreVar(name)
+            | Opcode::StoreVarStrict(name)
+            | Opcode::LoadVarGetIndex(name) => {
                 format!(" name={}", intern.name(*name))
             }
             Opcode::LoadConst(index) => format!(

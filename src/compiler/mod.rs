@@ -21,6 +21,9 @@ pub enum Opcode {
     LoadConst(usize),          // 定数をスタックにロード
     LoadVar(NameId),           // 変数をスタックにロード
     StoreVar(NameId),          // スタックトップを変数に格納
+    /// Assignment that found no binding: strict mode throws a `ReferenceError`
+    /// where sloppy mode creates a global property.
+    StoreVarStrict(NameId),
     DefineVar(NameId),         // スタックトップを現在のスコープへ新しく束縛
     DefineVarIfAbsent(NameId), // var hoisting without replacing parameters
     EnterScope,
@@ -370,6 +373,8 @@ pub struct Compiler {
     next_temporary: usize,
     super_binding: Option<String>,
     generator_output: Option<String>,
+    /// Whether this chunk runs in strict mode (`"use strict"`, module code).
+    strict: bool,
 }
 
 struct LoopContext {
@@ -403,6 +408,7 @@ impl Compiler {
             next_temporary: 0,
             super_binding: None,
             generator_output: None,
+            strict: false,
         }
     }
 
@@ -419,6 +425,7 @@ impl Compiler {
             next_temporary: 0,
             super_binding: None,
             generator_output: None,
+            strict: false,
         }
     }
 
@@ -443,6 +450,7 @@ impl Compiler {
             next_temporary: 0,
             super_binding,
             generator_output: None,
+            strict: false,
         }
     }
 
@@ -453,8 +461,18 @@ impl Compiler {
         self.intern.borrow_mut().intern(name)
     }
 
+    /// The opcode that assigns to an existing or implicit binding.
+    fn store_opcode(&self, name: NameId) -> Opcode {
+        if self.strict {
+            Opcode::StoreVarStrict(name)
+        } else {
+            Opcode::StoreVar(name)
+        }
+    }
+
     /// ASTをバイトコードにコンパイル
     pub fn compile(mut self, program: Program) -> JSResult<BytecodeChunk> {
+        self.strict = self.strict || starts_strict(&program.body);
         self.emit_var_declarations(&program.body)?;
         let mut executable = Vec::new();
         for statement in program.body {
@@ -475,6 +493,7 @@ impl Compiler {
     }
 
     fn compile_function(mut self, program: Program) -> JSResult<BytecodeChunk> {
+        self.strict = self.strict || starts_strict(&program.body);
         self.chunk.uses_arguments = statements_reference_arguments(&program.body);
         if let Some(output) = self.generator_output.clone() {
             self.chunk.emit(Opcode::NewArray(0));
@@ -1423,7 +1442,8 @@ impl Compiler {
                     Expression::Identifier(name) => {
                         self.compile_expression(*right)?;
                         let name = self.intern_name(&name)?;
-                        self.chunk.emit(Opcode::StoreVar(name));
+                        let store = self.store_opcode(name);
+                        self.chunk.emit(store);
                         self.chunk.emit(Opcode::LoadVar(name));
                     }
                     Expression::MemberAccess {
@@ -1479,7 +1499,8 @@ impl Compiler {
                     if prefix {
                         self.chunk.emit(Opcode::Dup);
                     }
-                    self.chunk.emit(Opcode::StoreVar(name));
+                    let store = self.store_opcode(name);
+                    self.chunk.emit(store);
                 }
                 Expression::MemberAccess {
                     object,
@@ -1723,8 +1744,9 @@ impl Compiler {
                     }
                 }
                 let program = Program { body };
-                let function_chunk = Compiler::with_intern(Rc::clone(&self.intern), None)
-                    .compile_function(program)?;
+                let mut arrow = Compiler::with_intern(Rc::clone(&self.intern), None);
+                arrow.strict = self.strict;
+                let function_chunk = arrow.compile_function(program)?;
                 let func_value = JSValue::from_arrow_function(ArrowFunctionData {
                     chunk: Rc::new(function_chunk),
                     params: Rc::new(param_ids),
@@ -2050,6 +2072,7 @@ impl Compiler {
             None => None,
         };
         let mut compiler = Compiler::with_intern(Rc::clone(&self.intern), super_binding);
+        compiler.strict = self.strict;
         if is_generator {
             compiler.generator_output = Some("__pixi_generator_values".to_string());
         }
@@ -2073,7 +2096,7 @@ impl Compiler {
                 self.chunk.emit(if define {
                     Opcode::DefineVar(name)
                 } else {
-                    Opcode::StoreVar(name)
+                    self.store_opcode(name)
                 });
             }
             BindingPattern::Target(Expression::MemberAccess {
@@ -2671,6 +2694,24 @@ fn jsvalue_hash(value: &JSValue) -> u64 {
 }
 
 /// 関数本体（ネスト含む）に `arguments` 識別子への参照が含まれるかを判定します。
+/// True when the directive prologue of `body` contains `"use strict"`.
+///
+/// Only string-literal expression statements at the start of the body are
+/// directives; the scan stops at the first other statement.
+fn starts_strict(body: &[Statement]) -> bool {
+    for statement in body {
+        match statement {
+            Statement::Expression(Expression::Literal(Literal::String(text))) => {
+                if text == "use strict" {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
 fn statements_reference_arguments(statements: &[Statement]) -> bool {
     statements.iter().any(statement_references_arguments)
 }
