@@ -2970,21 +2970,37 @@ impl VM {
             _ => None,
         };
         let Some(object_ref) = object_ref else {
-            let stack = self
-                .frames
-                .iter()
-                .filter_map(|frame| frame.function_name.as_ref().map(FunctionName::as_str))
-                .collect::<Vec<_>>()
-                .join(" -> ");
-            let stack = if stack.is_empty() {
-                String::new()
-            } else {
-                format!(" (JS stack: {stack})")
-            };
-            return Err(JSError::TypeError(format!(
-                "Cannot set property '{key_string}' on {}{stack}",
-                object.type_of()
-            )));
+            // [[Set]] on a primitive base: RequireObjectCoercible first
+            // (null/undefined always throw), then ToObject boxes the
+            // primitive and the write lands on the transient wrapper —
+            // observable only through its prototype chain (setters).
+            // Svelte's text setter (`e[ye] ??= …; e[ye]=n`) hits this when
+            // its argument is a string/number instead of a text node, and
+            // in a browser that write is a silent no-op.
+            if object.is_null() || object.is_undefined() {
+                let stack = self
+                    .frames
+                    .iter()
+                    .filter_map(|frame| frame.function_name.as_ref().map(FunctionName::as_str))
+                    .collect::<Vec<_>>()
+                    .join(" -> ");
+                let stack = if stack.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (JS stack: {stack})")
+                };
+                return Err(JSError::TypeError(format!(
+                    "Cannot set property '{key_string}' on {}{stack}",
+                    object.type_of()
+                )));
+            }
+            // Walk the primitive's prototype chain for a setter.
+            if let Some(wrapper) = self.primitive_wrapper_prototype(object)
+                && let Some(property) = wrapper.borrow().lookup_property_descriptor(key_string)
+                    && let Some(setter) = property.setter {
+                        self.call(setter, object.clone(), vec![value])?;
+                    }
+            return Ok(());
         };
         // 自身とプロトタイプチェーンを 1 パスで見る。own でも継承でも、
         // 書き込み先は `set_str`（既存キーの更新 / なければ own を追加）で同じ。
