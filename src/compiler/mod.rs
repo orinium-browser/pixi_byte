@@ -82,6 +82,9 @@ pub enum Opcode {
     NewArray(usize), // 空の配列を作成（サイズ指定）
     NewObject,       // 空のオブジェクトを作成
     NewRegExp(String, String),
+    GetSuperProperty {
+        is_static: bool,
+    },
     GetProperty,        // obj[key] - スタックから key, obj をポップ、結果をプッシュ
     GetIndex,           // obj[index] - specialized array index access
     SetProperty,        // obj[key] = value - スタックから value, key, obj をポップ
@@ -358,8 +361,17 @@ impl Default for BytecodeChunk {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum FunctionKind {
+    Ordinary,
+    Constructor,
+    Method,
+    StaticMethod,
+}
+
 /// コンパイラ
 pub struct Compiler {
+    function_kind: FunctionKind,
     /// 生成されたバイトコードチャンク
     chunk: BytecodeChunk,
     /// 変数名の共有インターニングテーブル。
@@ -433,6 +445,7 @@ impl Compiler {
             lexical_scope_depth: 0,
             next_temporary: 0,
             super_binding: None,
+            function_kind: FunctionKind::Ordinary,
             generator_output: None,
             module: false,
             strict: false,
@@ -459,6 +472,7 @@ impl Compiler {
             lexical_scope_depth: 0,
             next_temporary: 0,
             super_binding: None,
+            function_kind: FunctionKind::Ordinary,
             generator_output: None,
             module: false,
             strict: false,
@@ -487,6 +501,7 @@ impl Compiler {
             lexical_scope_depth: 0,
             next_temporary: 0,
             super_binding,
+            function_kind: FunctionKind::Ordinary,
             generator_output: None,
             module: false,
             strict: false,
@@ -725,7 +740,7 @@ impl Compiler {
                     body,
                     None,
                     is_generator,
-                    false,
+                    FunctionKind::Ordinary,
                 )?;
                 let name = self.intern_name(&name)?;
                 self.chunk.emit(Opcode::DefineVar(name));
@@ -2027,6 +2042,14 @@ impl Compiler {
                 property,
                 computed,
             } => {
+                if matches!(*object, Expression::Super) {
+                    self.compile_expression(*object)?;
+                    self.compile_expression(*property)?;
+                    self.chunk.emit(Opcode::GetSuperProperty {
+                        is_static: self.function_kind == FunctionKind::StaticMethod,
+                    });
+                    return Ok(());
+                }
                 // obj[prop] または obj.prop
                 self.compile_expression(*object)?;
                 if computed {
@@ -2097,7 +2120,14 @@ impl Compiler {
                 body,
                 is_generator,
             } => {
-                self.emit_function_value(name, params, body, None, is_generator, false)?;
+                self.emit_function_value(
+                    name,
+                    params,
+                    body,
+                    None,
+                    is_generator,
+                    FunctionKind::Ordinary,
+                )?;
             }
             Expression::ArrowFunction { params, body } => {
                 let mut param_ids = Vec::with_capacity(params.len());
@@ -2154,26 +2184,10 @@ impl Compiler {
                     self.chunk.emit(Opcode::CallSuper);
                     return Ok(());
                 }
-                if let Expression::MemberAccess {
-                    object, property, ..
-                } = &*callee
+                if let Expression::MemberAccess { object, .. } = &*callee
                     && matches!(&**object, Expression::Super)
-                    && !matches!(&**property, Expression::Literal(Literal::String(name)) if name == "apply")
                 {
-                    let binding = self.super_binding.clone().ok_or_else(|| {
-                        JSError::InternalError(
-                            "'super' is only valid inside a derived class".into(),
-                        )
-                    })?;
-                    let name = self.intern_name(&binding)?;
-                    self.chunk.emit(Opcode::LoadVar(name));
-                    let prototype = self
-                        .chunk
-                        .add_constant(JSValue::from_string("prototype".to_string()));
-                    self.chunk.emit(Opcode::LoadConst(prototype));
-                    self.chunk.emit(Opcode::GetProperty);
-                    self.compile_expression(*property.clone())?;
-                    self.chunk.emit(Opcode::GetProperty);
+                    self.compile_expression(*callee)?;
                     if args.iter().any(|arg| matches!(arg, Expression::Spread(_))) {
                         let apply = self
                             .chunk
@@ -2428,7 +2442,7 @@ impl Compiler {
         body: Vec<Statement>,
         super_binding: Option<String>,
         is_generator: bool,
-        class_constructor: bool,
+        kind: FunctionKind,
     ) -> JSResult<()> {
         let mut param_ids = Vec::with_capacity(params.len());
         for param in &params {
@@ -2445,6 +2459,8 @@ impl Compiler {
         let mut compiler = Compiler::with_intern(Rc::clone(&self.intern), super_binding);
         compiler.strict = self.strict;
         compiler.script_url = self.script_url.clone();
+        compiler.function_kind = kind;
+        let class_constructor = kind == FunctionKind::Constructor;
         compiler.chunk.class_constructor = class_constructor;
         compiler.chunk.derived_constructor = class_constructor && compiler.super_binding.is_some();
         if is_generator {
@@ -2660,7 +2676,7 @@ impl Compiler {
                 field_inits,
                 super_binding.clone(),
                 false,
-                false,
+                FunctionKind::Method,
             )?;
             let binding_name = self.intern_name(&binding)?;
             self.chunk.emit(Opcode::DefineVar(binding_name));
@@ -2704,7 +2720,7 @@ impl Compiler {
             body,
             super_binding.clone(),
             false,
-            true,
+            FunctionKind::Constructor,
         )?;
         let class_binding_name = self.intern_name(&class_binding)?;
         self.chunk.emit(Opcode::DefineVar(class_binding_name));
@@ -2751,7 +2767,11 @@ impl Compiler {
                 method.body,
                 super_binding.clone(),
                 method.is_generator,
-                false,
+                if method.is_static {
+                    FunctionKind::StaticMethod
+                } else {
+                    FunctionKind::Method
+                },
             )?;
             self.chunk.emit(opcode);
             self.chunk.emit(Opcode::Pop);
