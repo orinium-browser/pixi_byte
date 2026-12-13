@@ -2113,6 +2113,11 @@ impl Compiler {
             }
             Expression::Call { callee, args } => {
                 if matches!(&*callee, Expression::Super) {
+                    // Derived constructors call `super(...)` as a construct on
+                    // the superclass with the current `new.target`, so built-in
+                    // bases (Date, Array, Error, ...) initialise their internal
+                    // slots on the subclass instance instead of being invoked
+                    // as plain functions against an unrelated `this`.
                     let binding = self.super_binding.clone().ok_or_else(|| {
                         JSError::InternalError(
                             "'super' is only valid inside a derived class".into(),
@@ -2633,15 +2638,37 @@ impl Compiler {
             .map(Self::class_field_initializer_statement)
             .collect::<Vec<_>>();
 
+        // Instance field initializers run in the class scope, NOT the
+        // constructor's scope: they must not see constructor parameters.
+        // Compile them into a hidden zero-parameter closure defined here
+        // (in the class-defining scope, like the methods) and splice a
+        // single `__pixi_field_inits_N.call(this)` into the constructor.
+        let field_init_call: Vec<Statement> = if field_inits.is_empty() {
+            Vec::new()
+        } else {
+            let binding = format!("__pixi_field_inits_{id}");
+            self.emit_function_value(None, Vec::new(), field_inits, super_binding.clone(), false)?;
+            let binding_name = self.intern_name(&binding)?;
+            self.chunk.emit(Opcode::DefineVar(binding_name));
+            vec![Statement::Expression(Expression::Call {
+                callee: Box::new(Expression::MemberAccess {
+                    object: Box::new(Expression::Identifier(binding)),
+                    property: Box::new(Expression::Literal(Literal::String("call".to_string()))),
+                    computed: false,
+                }),
+                args: vec![Expression::This],
+            })]
+        };
+
         let (params, body) = match constructor {
             Some(method) => {
                 let mut body = method.body;
                 if super_binding.is_some() {
                     // Derived classes: instance fields run right after `super()`,
                     // which is (in practice) the first statement of the body.
-                    body.splice(1..1, field_inits);
+                    body.splice(1..1, field_init_call);
                 } else {
-                    body.splice(0..0, field_inits);
+                    body.splice(0..0, field_init_call);
                 }
                 (method.params, body)
             }
@@ -2659,10 +2686,10 @@ impl Compiler {
                         Expression::Identifier("arguments".to_string()),
                     ],
                 })];
-                body.splice(1..1, field_inits);
+                body.splice(1..1, field_init_call);
                 (Vec::new(), body)
             }
-            None => (Vec::new(), field_inits),
+            None => (Vec::new(), field_init_call),
         };
         self.emit_function_value(name.clone(), params, body, super_binding.clone(), false)?;
         let class_binding_name = self.intern_name(&class_binding)?;
