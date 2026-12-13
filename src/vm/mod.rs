@@ -3018,9 +3018,10 @@ impl VM {
             // Walk the primitive's prototype chain for a setter.
             if let Some(wrapper) = self.primitive_wrapper_prototype(object)
                 && let Some(property) = wrapper.borrow().lookup_property_descriptor(key_string)
-                    && let Some(setter) = property.setter {
-                        self.call(setter, object.clone(), vec![value])?;
-                    }
+                && let Some(setter) = property.setter
+            {
+                self.call(setter, object.clone(), vec![value])?;
+            }
             return Ok(());
         };
         // 自身とプロトタイプチェーンを 1 パスで見る。own でも継承でも、

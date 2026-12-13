@@ -619,10 +619,11 @@ fn resolve_promise(vm: &mut VM, promise: &Rc<RefCell<JSObject>>, value: JSValue)
     if let Some(other) = value.as_object()
         && !other.borrow().has_own_property(STATE)
         && is_callable(&other.borrow().get("sync"))
-        && let Ok(sync_value) = await_value(vm, vec![JSValue::undefined(), value.clone()]) {
-            settle_promise(vm, promise, false, sync_value);
-            return;
-        }
+        && let Ok(sync_value) = await_value(vm, vec![JSValue::undefined(), value.clone()])
+    {
+        settle_promise(vm, promise, false, sync_value);
+        return;
+    }
     if let Some(other) = value.as_object()
         && other.borrow().has_own_property(STATE)
     {

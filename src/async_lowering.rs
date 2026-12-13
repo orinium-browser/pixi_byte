@@ -2400,15 +2400,14 @@ fn lower_for_of(body: &str, tokens: &[Token], byte_at: &[usize], for_at: usize) 
                     enclosed.pop();
                     try_stack.pop();
                 }
-                TokenKind::Return
-                    if !await_inside_nested_function(tokens, inner_start, index) => {
-                        if try_stack.iter().any(|t| *t) {
-                            in_try = true;
-                        } else if !enclosed.iter().any(|open| *open) {
-                            blocking = true;
-                            break;
-                        }
+                TokenKind::Return if !await_inside_nested_function(tokens, inner_start, index) => {
+                    if try_stack.iter().any(|t| *t) {
+                        in_try = true;
+                    } else if !enclosed.iter().any(|open| *open) {
+                        blocking = true;
+                        break;
                     }
+                }
                 _ => {}
             }
         }
@@ -3135,12 +3134,11 @@ fn abrupt_escapes(tokens: &[Token], range: std::ops::Range<usize>) -> bool {
                 if matches!(
                     tokens.get(open).map(|t| &t.kind),
                     Some(TokenKind::LeftParen)
-                )
-                    && let Some(close) = matching_paren(tokens, open)
-                        && let Some(end) = loop_body_end(tokens, close + 1)
-                    {
-                        body_ends.push(end);
-                    }
+                ) && let Some(close) = matching_paren(tokens, open)
+                    && let Some(end) = loop_body_end(tokens, close + 1)
+                {
+                    body_ends.push(end);
+                }
             }
             _ => {}
         }
@@ -3153,10 +3151,11 @@ fn abrupt_escapes(tokens: &[Token], range: std::ops::Range<usize>) -> bool {
                 enclosed.pop();
             }
             TokenKind::Break | TokenKind::Continue
-                if !enclosed.iter().any(|open| *open) && !body_ends.iter().any(|&end| index <= end)
-                => {
-                    return true;
-                }
+                if !enclosed.iter().any(|open| *open)
+                    && !body_ends.iter().any(|&end| index <= end) =>
+            {
+                return true;
+            }
             _ => {}
         }
     }
@@ -3696,14 +3695,17 @@ fn lower_await_expression(
         return None;
     }
     if let Some(
-            TokenKind::For
-            | TokenKind::While
-            | TokenKind::Do
-            | TokenKind::Try
-            | TokenKind::Class
-            | TokenKind::Function
-            | TokenKind::Switch,
-        ) = tokens.get(stmt_start).map(|token| &token.kind) { return None }
+        TokenKind::For
+        | TokenKind::While
+        | TokenKind::Do
+        | TokenKind::Try
+        | TokenKind::Class
+        | TokenKind::Function
+        | TokenKind::Switch,
+    ) = tokens.get(stmt_start).map(|token| &token.kind)
+    {
+        return None;
+    }
     let end = statement_end(tokens, await_at)?;
     let mut depth = 0isize;
     let mut operand_end = end;
