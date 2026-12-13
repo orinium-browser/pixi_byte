@@ -3294,7 +3294,7 @@ impl VM {
         args: Vec<JSValue>,
         new_target: JSValue,
     ) -> JSResult<JSValue> {
-        const MAX_CALL_DEPTH: usize = 256;
+        const MAX_CALL_DEPTH: usize = 2048;
         if self.frames.len() >= MAX_CALL_DEPTH {
             let stack = self
                 .frames
