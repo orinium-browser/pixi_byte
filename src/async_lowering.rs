@@ -58,9 +58,6 @@ pub fn lower_async_await(source: &str) -> String {
         output
     } else {
         GUARD_FIRED.fetch_add(1, Ordering::Relaxed);
-        if std::env::var("PIXI_LOWER_DEBUG").is_ok() {
-            eprintln!("LOWER_PARSE_ERROR for {} bytes", source.len());
-        }
         source.to_string()
     }
 }
@@ -378,13 +375,6 @@ fn lower_body(body: &str) -> Option<String> {
         next
     });
     if depth > 48 {
-        if std::env::var("PIXI_LOWER_DEBUG").is_ok() {
-            eprintln!(
-                "LOWER_DEPTH_STOP len={} head={:?}",
-                body.len(),
-                &body[..body.len().min(200)]
-            );
-        }
         DEPTH.with(|d| d.set(d.get() - 1));
         return None;
     }
@@ -467,9 +457,6 @@ fn hoist_one_header(body: &str) -> Option<String> {
         }
         let mut counter = 0usize;
         let Some((binds, rewritten)) = hoist_awaits_parts(inner, &mut counter) else {
-            if has_outer_await(inner) {
-                log_skip("expr-await-in-function", inner, 0);
-            }
             continue;
         };
         let prefix = binds.join(" ");
@@ -863,7 +850,7 @@ fn hoist_first_statement(body: &str, allow_single: bool) -> Option<String> {
             Some(hoisted) => {
                 return Some(format!("{}{}{}", &body[..start], hoisted, &body[end..]));
             }
-            None => log_skip("expr-await-in-function", text, 0),
+            None => (),
         }
     }
     None
@@ -929,13 +916,7 @@ fn lower_return_sequence(
         let stmt_has_await = tokens[return_at..=scan.end.min(tokens.len() - 1)]
             .iter()
             .any(|token| matches!(token.kind, TokenKind::Await));
-        if stmt_has_await {
-            log_skip(
-                "return-sequence-controlled",
-                body,
-                byte_at[tokens[return_at].span.start],
-            );
-        }
+        if stmt_has_await {}
         return None;
     }
     let prefix = &body[..byte_at[tokens[return_at].span.start]];
@@ -1197,7 +1178,6 @@ fn hoist_awaits_parts(text: &str, counter: &mut usize) -> Option<(Vec<String>, S
         }
         spots.push((start, end, name));
         if spots.len() > 64 {
-            log_skip_stmt("expr-await-too-many", text);
             return None;
         }
         index = at.max(index + 1);
@@ -2593,7 +2573,6 @@ fn lower_try_catch(body: &str, tokens: &[Token], byte_at: &[usize]) -> Option<St
         || catch_range.is_some_and(|range| abrupt_escapes(tokens, range.0 + 1..range.1))
         || finally_range.is_some_and(|range| abrupt_escapes(tokens, range.0 + 1..range.1))
     {
-        log_skip("try-body-abrupt", body, byte_at[tokens[try_at].span.start]);
         return None;
     }
 
@@ -2613,20 +2592,10 @@ fn lower_try_catch(body: &str, tokens: &[Token], byte_at: &[usize]) -> Option<St
             previous,
             TokenKind::RightParen | TokenKind::Else | TokenKind::Do | TokenKind::Colon
         ) {
-            log_skip(
-                "try-is-not-a-statement",
-                body,
-                byte_at[tokens[try_at].span.start],
-            );
             return None;
         }
     }
     if matches!(tokens.get(cursor).map(|t| &t.kind), Some(TokenKind::Else)) {
-        log_skip(
-            "try-followed-by-else",
-            body,
-            byte_at[tokens[try_at].span.start],
-        );
         return None;
     }
 
@@ -2969,9 +2938,7 @@ fn lower_if_statement(
                     // text; a span failure there is expected and the
                     // outer progress loop owns the outcome. Only report
                     // failures on first-round (marker-free) source.
-                    if !body.contains("__pixi_") {
-                        log_skip("if-else-unbraced", body, byte_at[tokens[if_at].span.start]);
-                    }
+                    if !body.contains("__pixi_") {}
                     return None;
                 };
                 let text =
@@ -2998,9 +2965,7 @@ fn lower_if_statement(
                 scan.end
             };
             if last < else_start || tokens.is_empty() {
-                if !body.contains("__pixi_") {
-                    log_skip("if-else-unbraced", body, byte_at[tokens[if_at].span.start]);
-                }
+                if !body.contains("__pixi_") {}
                 return None;
             }
             let text =
@@ -3204,22 +3169,6 @@ fn terminated(block: &str) -> String {
     }
 }
 
-/// Prints one line when the lowering leaves a construct unchanged, so a later
-/// run can tell a deliberate bail from a missing pattern.
-fn log_skip(reason: &str, body: &str, byte: usize) {
-    let head: String = body[byte.min(body.len())..]
-        .trim_start()
-        .chars()
-        .take(60)
-        .collect();
-    eprintln!("__lower_skip:{reason}:{head}");
-}
-
-fn log_skip_stmt(reason: &str, stmt: &str) {
-    let head: String = stmt.trim_start().chars().take(60).collect();
-    eprintln!("__lower_skip:{reason}:{head}");
-}
-
 /// Lowers `if (c) try { ... await ... } catch (e) { ... } else E`.
 ///
 /// The try is an `if` branch, so the whole `if` becomes the branch structure:
@@ -3283,13 +3232,11 @@ fn lower_if_body_try(
         tokens.get(cursor).map(|t| &t.kind),
         Some(TokenKind::Finally)
     ) {
-        log_skip("if-try-finally", body, byte_at[tokens[try_at].span.start]);
         return None;
     }
     if abrupt_escapes(tokens, try_open + 1..try_close)
         || abrupt_escapes(tokens, catch_open + 1..catch_close)
     {
-        log_skip("if-try-abrupt", body, byte_at[tokens[try_at].span.start]);
         return None;
     }
 
@@ -4089,7 +4036,6 @@ fn lower_single_statement(statement: &str, following: &[String]) -> Option<Strin
         return Some(format!("{{ {inner_lowered} }}{following}"));
     }
     if rest_starts_with_else(&following) {
-        log_skip_stmt("stmt-before-else", statement);
         return None;
     }
     if starts_with_block_head_statement(statement) {
@@ -4099,9 +4045,7 @@ fn lower_single_statement(statement: &str, following: &[String]) -> Option<Strin
         return Some(lowered);
     }
     let Some((bindings, rewritten)) = hoist_awaits_parts(statement, &mut 0usize) else {
-        if has_outer_await(statement) {
-            log_skip_stmt("expr-awaits-not-hoistable", statement);
-        }
+        if has_outer_await(statement) {}
         return None;
     };
     if bindings.is_empty() {
