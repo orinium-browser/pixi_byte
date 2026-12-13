@@ -29,13 +29,9 @@ impl FunctionName {
 pub struct CallFrame {
     pub env: Rc<RefCell<Environment>>,
     pub this: JSValue,
+    pub this_initialized: bool,
     pub new_target: JSValue,
     pub function_name: Option<FunctionName>,
-    /// `this` value established by a `super(...)` call in a derived
-    /// constructor. `None` until `super(...)` runs; afterwards `LoadThis`
-    /// yields this value (the object the superclass construct produced)
-    /// instead of the provisional `this` the outer construct allocated.
-    pub derived_this: Option<JSValue>,
 }
 
 impl CallFrame {
@@ -48,9 +44,9 @@ impl CallFrame {
         CallFrame {
             env: Rc::new(RefCell::new(env)),
             this,
+            this_initialized: true,
             new_target,
             function_name,
-            derived_this: None,
         }
     }
 }
