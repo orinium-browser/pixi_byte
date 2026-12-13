@@ -22,7 +22,7 @@
 <a href=#22 id=22 data-nosnippet>22</a>
 <a href=#23 id=23 data-nosnippet>23</a>        <span class="kw">match </span><span class="self">self </span>{
 <a href=#24 id=24 data-nosnippet>24</a>            Statement::Empty =&gt; <span class="macro">println!</span>(<span class="string">"{prefix}{branch}Empty"</span>),
-<a href=#25 id=25 data-nosnippet>25</a>            Statement::Block(body) =&gt; {
+<a href=#25 id=25 data-nosnippet>25</a>            Statement::Block(body) | Statement::DeclarationList(body) =&gt; {
 <a href=#26 id=26 data-nosnippet>26</a>                <span class="macro">println!</span>(<span class="string">"{prefix}{branch}Block"</span>);
 <a href=#27 id=27 data-nosnippet>27</a>                <span class="kw">for </span>(index, statement) <span class="kw">in </span>body.iter().enumerate() {
 <a href=#28 id=28 data-nosnippet>28</a>                    statement.dump_impl(next_prefix.clone(), index + <span class="number">1 </span>== body.len());
