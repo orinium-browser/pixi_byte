@@ -85,6 +85,17 @@ fn promise_reject(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     Ok(JSValue::undefined())
 }
 
+/// Creates a pending promise and its bound resolve/reject functions.
+///
+/// Hosts use this for asynchronous platform APIs (module loading, fetch) whose
+/// result arrives later on the host side.
+pub fn pending_promise(vm: &mut VM) -> (JSValue, JSValue, JSValue) {
+    let promise = new_promise(vm);
+    let resolve = bound_settler(promise_resolve, &promise);
+    let reject = bound_settler(promise_reject, &promise);
+    (JSValue::from_object(promise), resolve, reject)
+}
+
 pub(crate) fn promise_resolve_static(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let value = args.get(1).cloned().unwrap_or(JSValue::undefined());
     if let Some(object) = value.as_object()
@@ -581,7 +592,7 @@ pub(crate) fn await_value(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> 
     Ok(value)
 }
 
-pub(crate) fn is_pending_promise(value: &JSValue) -> bool {
+pub fn is_pending_promise(value: &JSValue) -> bool {
     value.as_object().is_some_and(|object| {
         object.borrow().has_own_property(STATE)
             && object.borrow().get(STATE).as_string() == Some("pending")
