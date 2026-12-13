@@ -204,6 +204,9 @@ pub struct VM {
     /// ネイティブコンストラクタから `vm.current_new_target()` で読み取る。
     construct_new_target: JSValue,
     jobs: VecDeque<Job>,
+    /// Jobs run by the most recent `run_jobs` call / still queued after it.
+    last_checkpoint_jobs: usize,
+    last_checkpoint_pending: usize,
 }
 
 enum ControlFlow {
@@ -296,6 +299,8 @@ impl VM {
             host: None,
             construct_new_target: JSValue::undefined(),
             jobs: VecDeque::new(),
+            last_checkpoint_jobs: 0,
+            last_checkpoint_pending: 0,
         };
         crate::builtins::number::install_bigint_statics(&mut vm);
         // `import.meta` must be readable before any host script runs.
@@ -656,6 +661,10 @@ impl VM {
     }
 
     /// Runs queued jobs in FIFO order until the queue is empty.
+    ///
+    /// Records how many jobs this call ran (and how many were still queued
+    /// when the per-call cap stopped it) so hosts can tell an empty queue
+    /// from one that drained without making progress.
     pub fn run_jobs(&mut self) -> JSResult<()> {
         const MAX_JOBS: usize = 500;
         let mut count = 0;
@@ -666,7 +675,19 @@ impl VM {
             count += 1;
             self.call(job.callback, job.this, job.arguments)?;
         }
+        self.last_checkpoint_jobs = count;
+        self.last_checkpoint_pending = self.jobs.len();
         Ok(())
+    }
+
+    /// Number of jobs run by the most recent [`VM::run_jobs`] call.
+    pub fn last_checkpoint_jobs(&self) -> usize {
+        self.last_checkpoint_jobs
+    }
+
+    /// Number of jobs still queued after the most recent [`VM::run_jobs`].
+    pub fn last_checkpoint_pending(&self) -> usize {
+        self.last_checkpoint_pending
     }
 
     /// Callable-object cache size (diagnostics).

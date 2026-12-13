@@ -288,6 +288,16 @@ impl JSEngine {
         self.vm.has_pending_jobs()
     }
 
+    /// Jobs run by the most recent [`JSEngine::run_jobs`] call (diagnostics).
+    pub fn last_checkpoint_jobs(&self) -> usize {
+        self.vm.last_checkpoint_jobs()
+    }
+
+    /// Jobs still queued after the most recent [`JSEngine::run_jobs`] call.
+    pub fn last_checkpoint_pending(&self) -> usize {
+        self.vm.last_checkpoint_pending()
+    }
+
     /// Snapshot of the engine's bookkeeping sizes (memory diagnostics).
     pub fn diagnostics(&self) -> vm::VmDiagnostics {
         self.vm.diagnostics()

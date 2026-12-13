@@ -727,6 +727,13 @@ fn promise_reaction_job(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     match vm.call(handler, JSValue::undefined(), vec![value]) {
         Ok(value) => resolve_promise(vm, &child, value),
         Err(err) => {
+            if std::env::var_os("PIXI_LOG_REJECTIONS").is_some() {
+                eprintln!(
+                    "[pixi] promise reaction threw: {err} stack={:?} pc={:?}",
+                    vm.last_error_stack(),
+                    vm.last_error_pc()
+                );
+            }
             let reason = crate::builtins::error_object::js_value_from_error(vm, err);
             settle_promise(vm, &child, true, reason);
         }
