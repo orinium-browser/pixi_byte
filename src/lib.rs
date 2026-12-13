@@ -57,6 +57,42 @@ pub use compiler::{Compiler, Opcode};
 pub use lexer::{Lexer, TokenKind};
 pub use parser::Parser;
 
+/// Static module requests found in a module's top-level statements.
+#[derive(Debug, Default, Clone)]
+pub struct ModuleDependencies {
+    /// Raw specifiers of `import ... from` and `export ... from` statements.
+    pub imports: Vec<String>,
+    /// Raw specifiers of `export * from` statements.
+    pub export_all: Vec<String>,
+}
+
+/// Parses `source` and returns its static module requests.
+///
+/// The caller resolves each specifier against the module's own URL and fetches
+/// the dependency. Dynamic `import()` calls are not static requests; the host
+/// handles them when they run.
+pub fn module_dependencies(source: &str) -> JSResult<ModuleDependencies> {
+    use parser::Statement;
+    let program = Parser::new(Lexer::new(source))?.parse()?;
+    let mut dependencies = ModuleDependencies::default();
+    for statement in &program.body {
+        match statement {
+            Statement::ImportDeclaration { source, .. } => {
+                dependencies.imports.push(source.clone());
+            }
+            Statement::ExportNamedDeclaration {
+                source: Some(source),
+                ..
+            } => dependencies.imports.push(source.clone()),
+            Statement::ExportAllDeclaration { source } => {
+                dependencies.export_all.push(source.clone());
+            }
+            _ => {}
+        }
+    }
+    Ok(dependencies)
+}
+
 #[derive(Default)]
 pub struct EvalOptions {
     pub dump_ast: bool,
@@ -100,6 +136,34 @@ impl JSEngine {
     /// JavaScriptコードを評価
     pub fn eval(&mut self, source: &str) -> JSResult<JSValue> {
         self.eval_with_options(source, &EvalOptions::default())
+    }
+
+    /// Evaluates an ES module body in its own lexical environment.
+    ///
+    /// The host installs `__pixi_module_imports__` and
+    /// `__pixi_module_exports__` on the global object before calling this: the
+    /// compiler binds imports from the former and records exports in the
+    /// latter. Top-level `const`/`let` bindings stay module-local.
+    pub fn eval_module(&mut self, source: &str) -> JSResult<JSValue> {
+        self.eval_module_at(source, None)
+    }
+
+    /// Like [`Self::eval_module`], but binds `import.meta.url` to `url` for the
+    /// module and for the functions it defines.
+    pub fn eval_module_at(&mut self, source: &str, url: Option<&str>) -> JSResult<JSValue> {
+        self.vm.last_error_pc = None;
+        self.vm.last_error_fn = None;
+        self.vm.last_error_stack.clear();
+        self.vm.last_error_variables.clear();
+        self.vm.current_pc = 0;
+        let lowered_source = async_lowering::lower_async_await(source);
+        let ast = parser::Parser::new(Lexer::new(&lowered_source))?.parse()?;
+        let mut compiler = compiler::Compiler::with_shared_intern(std::rc::Rc::clone(&self.intern));
+        if let Some(url) = url {
+            compiler.set_script_url(url);
+        }
+        let bytecode = compiler.compile_module(ast)?;
+        self.vm.execute_module(&bytecode)
     }
 
     /// JavaScriptソースを lex → parse → compile してバイトコードを生成します。

@@ -373,8 +373,18 @@ pub struct Compiler {
     next_temporary: usize,
     super_binding: Option<String>,
     generator_output: Option<String>,
+    /// Whether top-level `import`/`export` statements are compiled.
+    module: bool,
     /// Whether this chunk runs in strict mode (`"use strict"`, module code).
     strict: bool,
+    /// URL of the script or module being compiled.
+    ///
+    /// When set, `import.meta` compiles to a constant object that carries this
+    /// URL, so functions defined by the module keep their own URL when a
+    /// callback runs later. Dynamic imports also pass this URL as their base.
+    script_url: Option<String>,
+    /// Constant-pool index of the `import.meta` object for this compilation.
+    import_meta_const: Option<usize>,
 }
 
 struct LoopContext {
@@ -408,11 +418,20 @@ impl Compiler {
             next_temporary: 0,
             super_binding: None,
             generator_output: None,
+            module: false,
             strict: false,
+            script_url: None,
+            import_meta_const: None,
         }
     }
 
     /// Creates a top-level compiler that shares an engine-provided interning table.
+    /// Binds `import.meta.url` to `url` for the code compiled by this compiler.
+    pub fn set_script_url(&mut self, url: &str) {
+        self.script_url = Some(url.to_string());
+        self.import_meta_const = None;
+    }
+
     pub fn with_shared_intern(intern: Rc<RefCell<InternTable>>) -> Self {
         Self {
             chunk: BytecodeChunk::with_intern(Rc::clone(&intern)),
@@ -425,7 +444,10 @@ impl Compiler {
             next_temporary: 0,
             super_binding: None,
             generator_output: None,
+            module: false,
             strict: false,
+            script_url: None,
+            import_meta_const: None,
         }
     }
 
@@ -450,7 +472,10 @@ impl Compiler {
             next_temporary: 0,
             super_binding,
             generator_output: None,
+            module: false,
             strict: false,
+            script_url: None,
+            import_meta_const: None,
         }
     }
 
@@ -470,8 +495,23 @@ impl Compiler {
         }
     }
 
+    /// Compiles an ES module body, binding `import` declarations from
+    /// `__pixi_module_imports__` and recording `export` declarations in
+    /// `__pixi_module_exports__`.
+    pub fn compile_module(mut self, program: Program) -> JSResult<BytecodeChunk> {
+        self.module = true;
+        // Module code is always strict.
+        self.strict = true;
+        self.compile_program(program)
+    }
+
     /// ASTをバイトコードにコンパイル
     pub fn compile(mut self, program: Program) -> JSResult<BytecodeChunk> {
+        self.module = false;
+        self.compile_program(program)
+    }
+
+    fn compile_program(mut self, program: Program) -> JSResult<BytecodeChunk> {
         self.strict = self.strict || starts_strict(&program.body);
         self.emit_var_declarations(&program.body)?;
         let mut executable = Vec::new();
@@ -1206,14 +1246,44 @@ impl Compiler {
                             "continue used outside of a loop".to_string(),
                         ));
                     };
+                    let jump = self.chunk.code.len();
+                    self.chunk.emit(Opcode::Jump(usize::MAX));
                     loop_context.continue_jumps.push(jump);
                 }
             }
-            Statement::ImportDeclaration { .. }
-            | Statement::ExportNamedDeclaration { .. }
-            | Statement::ExportDefaultDeclaration { .. }
-            | Statement::ExportAllDeclaration { .. } => {
-                // TODO: compile ES modules properly (bindings/graph). Temporary no-op.
+            Statement::ImportDeclaration {
+                source,
+                default,
+                namespace,
+                named,
+            } => {
+                self.compile_import_declaration(&source, default, namespace, named)?;
+                if is_last {
+                    let idx = self.chunk.add_constant(JSValue::undefined());
+                    self.chunk.emit(Opcode::LoadConst(idx));
+                }
+            }
+            Statement::ExportNamedDeclaration {
+                declaration,
+                specifiers,
+                source,
+            } => {
+                self.compile_export_named(declaration, specifiers, source)?;
+                if is_last {
+                    let idx = self.chunk.add_constant(JSValue::undefined());
+                    self.chunk.emit(Opcode::LoadConst(idx));
+                }
+            }
+            Statement::ExportDefaultDeclaration { declaration } => {
+                self.compile_export_default(*declaration)?;
+                if is_last {
+                    let idx = self.chunk.add_constant(JSValue::undefined());
+                    self.chunk.emit(Opcode::LoadConst(idx));
+                }
+            }
+            Statement::ExportAllDeclaration { .. } => {
+                // `export *` is re-exported by the host after evaluation: the
+                // module layer owns the namespace objects and copies their keys.
                 if is_last {
                     let idx = self.chunk.add_constant(JSValue::undefined());
                     self.chunk.emit(Opcode::LoadConst(idx));
@@ -1223,6 +1293,154 @@ impl Compiler {
         Ok(())
     }
 
+    /// Emits `namespace = __pixi_module_imports__[source]`.
+    fn emit_import_namespace(&mut self, source: &str) -> JSResult<()> {
+        let imports = self.intern_name("__pixi_module_imports__")?;
+        self.chunk.emit(Opcode::LoadVar(imports));
+        let source = self
+            .chunk
+            .add_constant(JSValue::from_string(source.to_string()));
+        self.chunk.emit(Opcode::LoadConst(source));
+        self.chunk.emit(Opcode::GetProperty);
+        Ok(())
+    }
+
+    /// Binds one imported name to a module-local binding.
+    ///
+    /// `key` is `None` for a namespace import, which binds the namespace
+    /// object itself. Otherwise the namespace's property is read and stored.
+    fn bind_import(&mut self, source: &str, key: Option<&str>, local: &str) -> JSResult<()> {
+        self.emit_import_namespace(source)?;
+        if let Some(key) = key {
+            let key = self
+                .chunk
+                .add_constant(JSValue::from_string(key.to_string()));
+            self.chunk.emit(Opcode::LoadConst(key));
+            self.chunk.emit(Opcode::GetProperty);
+        }
+        let local = self.intern_name(local)?;
+        self.chunk.emit(Opcode::DefineVar(local));
+        Ok(())
+    }
+
+    fn compile_import_declaration(
+        &mut self,
+        source: &str,
+        default: Option<String>,
+        namespace: Option<String>,
+        named: Vec<(String, Option<String>)>,
+    ) -> JSResult<()> {
+        if let Some(local) = default {
+            self.bind_import(source, Some("default"), &local)?;
+        }
+        if let Some(local) = namespace {
+            self.bind_import(source, None, &local)?;
+        }
+        for (imported, local) in named {
+            let local = local.unwrap_or_else(|| imported.clone());
+            self.bind_import(source, Some(&imported), &local)?;
+        }
+        // A side-effect-only import still has to initialize the namespace; the
+        // dependency is already evaluated and the property read keeps the
+        // access visible to the optimizer.
+        self.emit_import_namespace(source)?;
+        self.chunk.emit(Opcode::Pop);
+        Ok(())
+    }
+
+    fn load_module_value(&mut self, source: &str, key: &str) -> JSResult<()> {
+        self.emit_import_namespace(source)?;
+        let key = self
+            .chunk
+            .add_constant(JSValue::from_string(key.to_string()));
+        self.chunk.emit(Opcode::LoadConst(key));
+        self.chunk.emit(Opcode::GetProperty);
+        Ok(())
+    }
+
+    fn load_local_value(&mut self, name: &str) -> JSResult<()> {
+        let name = self.intern_name(name)?;
+        self.chunk.emit(Opcode::LoadVar(name));
+        Ok(())
+    }
+
+    /// Stores the value on top of the stack into `__pixi_module_exports__[key]`.
+    fn store_module_export(&mut self, key: &str) -> JSResult<()> {
+        let temp = format!("__pixi_export_tmp_{}", self.next_temporary);
+        self.next_temporary += 1;
+        let temp = self.intern_name(&temp)?;
+        self.chunk.emit(Opcode::DefineVar(temp));
+        let exports = self.intern_name("__pixi_module_exports__")?;
+        self.chunk.emit(Opcode::LoadVar(exports));
+        let key = self
+            .chunk
+            .add_constant(JSValue::from_string(key.to_string()));
+        self.chunk.emit(Opcode::LoadConst(key));
+        self.chunk.emit(Opcode::LoadVar(temp));
+        self.chunk.emit(Opcode::SetProperty);
+        self.chunk.emit(Opcode::Pop);
+        Ok(())
+    }
+
+    fn compile_export_named(
+        &mut self,
+        declaration: Option<Box<Statement>>,
+        specifiers: Vec<(String, Option<String>)>,
+        source: Option<String>,
+    ) -> JSResult<()> {
+        if let Some(declaration) = declaration {
+            self.compile_statement(*declaration.clone(), false)?;
+            let mut names = Vec::new();
+            export_declaration_names(&declaration, &mut names);
+            for name in names {
+                self.load_local_value(&name)?;
+                self.store_module_export(&name)?;
+            }
+        }
+        match source {
+            Some(source) => {
+                for (imported, exported) in specifiers {
+                    let exported = exported.unwrap_or_else(|| imported.clone());
+                    self.load_module_value(&source, &imported)?;
+                    self.store_module_export(&exported)?;
+                }
+            }
+            None => {
+                for (local, exported) in specifiers {
+                    let exported = exported.unwrap_or_else(|| local.clone());
+                    self.load_local_value(&local)?;
+                    self.store_module_export(&exported)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_export_default(&mut self, declaration: Statement) -> JSResult<()> {
+        let function_name = match &declaration {
+            Statement::FunctionDeclaration { name, .. } => Some(name.clone()),
+            _ => None,
+        };
+        if let Some(name) = function_name {
+            self.compile_statement(declaration, false)?;
+            self.load_local_value(&name)?;
+        } else {
+            match declaration {
+                Statement::Expression(expression) => {
+                    self.compile_expression(expression)?;
+                }
+                statement => {
+                    self.compile_statement(statement, false)?;
+                    let undefined = self.chunk.add_constant(JSValue::undefined());
+                    self.chunk.emit(Opcode::LoadConst(undefined));
+                }
+            }
+        }
+        self.store_module_export("default")
+    }
+
+    /// Compiles a block-shaped statement list (`if`/loop/`try`/`catch` bodies)
+    /// in its own environment when it declares `let`/`const` bindings.
     fn compile_statements(&mut self, statements: Vec<Statement>, keep_last: bool) -> JSResult<()> {
         let len = statements.len();
         for (index, statement) in statements.into_iter().enumerate() {
@@ -1716,8 +1934,27 @@ impl Compiler {
                     // URL can follow the script being evaluated: bundled module
                     // code uses `new URL(asset, import.meta.url)`.
                     crate::parser::MetaPropertyKind::ImportMeta if property == "meta" => {
-                        let name = self.intern_name(crate::vm::VM::IMPORT_META_GLOBAL)?;
-                        self.chunk.emit(Opcode::LoadVar(name));
+                        // A module owns its `import.meta`: the URL is fixed at
+                        // compile time so callbacks that run after the module
+                        // body finished still resolve against their own module.
+                        if let Some(url) = self.script_url.clone() {
+                            let index = match self.import_meta_const {
+                                Some(index) => index,
+                                None => {
+                                    let mut meta = crate::value::jsobject::JSObject::new();
+                                    meta.set("url".to_string(), JSValue::from_string(url));
+                                    let index = self.chunk.add_constant(JSValue::from_object(
+                                        Rc::new(RefCell::new(meta)),
+                                    ));
+                                    self.import_meta_const = Some(index);
+                                    index
+                                }
+                            };
+                            self.chunk.emit(Opcode::LoadConst(index));
+                        } else {
+                            let name = self.intern_name(crate::vm::VM::IMPORT_META_GLOBAL)?;
+                            self.chunk.emit(Opcode::LoadVar(name));
+                        }
                     }
                     _ => {
                         return Err(JSError::InternalError(format!(
@@ -1745,6 +1982,7 @@ impl Compiler {
                 }
                 let program = Program { body };
                 let mut arrow = Compiler::with_intern(Rc::clone(&self.intern), None);
+                arrow.script_url = self.script_url.clone();
                 arrow.strict = self.strict;
                 let function_chunk = arrow.compile_function(program)?;
                 let func_value = JSValue::from_arrow_function(ArrowFunctionData {
@@ -1887,7 +2125,15 @@ impl Compiler {
                         for arg in &args {
                             self.compile_expression(arg.clone())?;
                         }
-                        self.chunk.emit(Opcode::DynamicImport(args.len()));
+                        let mut count = args.len();
+                        if let Some(url) = self.script_url.clone() {
+                            // Trailing base argument: the host resolves the
+                            // specifier against the importing module.
+                            let index = self.chunk.add_constant(JSValue::from_string(url));
+                            self.chunk.emit(Opcode::LoadConst(index));
+                            count += 1;
+                        }
+                        self.chunk.emit(Opcode::DynamicImport(count));
                         return Ok(());
                     }
                     // 通常の関数呼び出し
@@ -2073,6 +2319,7 @@ impl Compiler {
         };
         let mut compiler = Compiler::with_intern(Rc::clone(&self.intern), super_binding);
         compiler.strict = self.strict;
+        compiler.script_url = self.script_url.clone();
         if is_generator {
             compiler.generator_output = Some("__pixi_generator_values".to_string());
         }
@@ -2562,6 +2809,25 @@ fn collect_var_declarations(statements: &[Statement], names: &mut Vec<String>) {
             | Statement::ImportDeclaration { .. }
             | Statement::ExportAllDeclaration { .. } => {}
         }
+    }
+}
+
+/// Names introduced by an exported declaration, regardless of declaration kind.
+fn export_declaration_names(statement: &Statement, names: &mut Vec<String>) {
+    match statement {
+        Statement::VariableDeclaration { declarations, .. } => {
+            names.extend(declarations.iter().map(|(name, _)| name.clone()));
+        }
+        Statement::PatternDeclaration { binding, .. } => binding_pattern_names(binding, names),
+        Statement::FunctionDeclaration { name, .. } => names.push(name.clone()),
+        Statement::ExportNamedDeclaration {
+            declaration: Some(declaration),
+            ..
+        } => export_declaration_names(declaration, names),
+        Statement::ExportDefaultDeclaration { declaration } => {
+            export_declaration_names(declaration, names)
+        }
+        _ => {}
     }
 }
 

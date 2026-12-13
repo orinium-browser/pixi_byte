@@ -699,6 +699,27 @@ impl VM {
         &self.last_error_variables
     }
 
+    /// Executes a module chunk in its own lexical environment.
+    ///
+    /// Module top-level bindings must not leak into the global object or into
+    /// other modules. The new environment has the global environment as its
+    /// outer scope, so globals still resolve while `const`/`let` declarations
+    /// stay module-local.
+    pub fn execute_module(&mut self, chunk: &BytecodeChunk) -> JSResult<JSValue> {
+        let global_env = Rc::clone(&self.frames[0].env);
+        let env = Rc::new(RefCell::new(Environment::with_outer(global_env)));
+        self.frames.push(CallFrame {
+            env,
+            this: JSValue::from_object(Rc::clone(&self.global_object)),
+            new_target: JSValue::undefined(),
+            function_name: None,
+            derived_this: None,
+        });
+        let result = self.execute(chunk, None);
+        self.frames.pop();
+        result
+    }
+
     pub fn execute(
         &mut self,
         chunk: &BytecodeChunk,
@@ -2324,24 +2345,37 @@ impl VM {
                 self.stack.push(result);
             }
 
-            // 動的インポート: import(specifier) -> 解決済みPromise（空モジュール）をプッシュ
-            Opcode::DynamicImport(_arg_count) => {
-                let _specifier = self.pop()?;
-                // 空モジュールオブジェクトで解決済みPromiseを作成
-                let object_proto = self
-                    .global_object
-                    .borrow()
-                    .get("Object")
-                    .as_object()
-                    .and_then(|ctor| ctor.borrow().get("prototype").as_object());
-                let empty_module = JSValue::from_object(Rc::new(RefCell::new(
-                    crate::value::jsobject::JSObject::with_prototype(object_proto),
-                )));
-                let promise = crate::builtins::promise::promise_resolve_static(
-                    self,
-                    vec![JSValue::undefined(), empty_module],
-                )?;
-                self.stack.push(promise);
+            // 動的インポート: import(specifier)
+            //
+            // The host installs `__pixi_dynamic_import__` to fetch and evaluate
+            // the module graph. Without it (plain engine use), fall back to an
+            // empty module so the script keeps running.
+            Opcode::DynamicImport(arg_count) => {
+                let mut args = Vec::with_capacity(*arg_count);
+                for _ in 0..*arg_count {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                let importer = self.global_object.borrow().get("__pixi_dynamic_import__");
+                if importer.is_callable() {
+                    let promise = self.call(importer, JSValue::undefined(), args)?;
+                    self.stack.push(promise);
+                } else {
+                    let object_proto = self
+                        .global_object
+                        .borrow()
+                        .get("Object")
+                        .as_object()
+                        .and_then(|ctor| ctor.borrow().get("prototype").as_object());
+                    let empty_module = JSValue::from_object(Rc::new(RefCell::new(
+                        crate::value::jsobject::JSObject::with_prototype(object_proto),
+                    )));
+                    let promise = crate::builtins::promise::promise_resolve_static(
+                        self,
+                        vec![JSValue::undefined(), empty_module],
+                    )?;
+                    self.stack.push(promise);
+                }
             }
 
             // その他
