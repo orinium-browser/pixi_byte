@@ -1129,3 +1129,48 @@ fn suite_dup_flag_repro() {
     repl_dup_flag();
     repl_dup_flag2();
 }
+
+#[test]
+fn date_parse_iso_and_constructor_string() {
+    let mut engine = JSEngine::new();
+    assert_eq!(
+        engine.eval("Date.parse('2024-01-01T00:00:00Z')").unwrap(),
+        JSValue::from_number(1704067200000.0)
+    );
+    assert_eq!(
+        engine
+            .eval("new Date('2024-01-01T00:00:00.500Z').toISOString()")
+            .unwrap(),
+        JSValue::from_string("2024-01-01T00:00:00.500Z".to_string())
+    );
+    assert_eq!(
+        engine
+            .eval("new Date('2026-11-29T09:07:03.118553Z').getUTCFullYear()")
+            .unwrap(),
+        JSValue::from_number(2026.0)
+    );
+    assert!(
+        engine
+            .eval("Date.parse('not a date')")
+            .unwrap()
+            .as_number()
+            .map(|v| v.is_nan())
+            .unwrap_or(false)
+    );
+}
+
+#[test]
+fn date_prototype_constructor_is_date() {
+    let mut engine = JSEngine::new();
+    assert_eq!(
+        engine.eval("Date.prototype.constructor===Date").unwrap(),
+        JSValue::from_bool(true)
+    );
+    assert_eq!(
+        engine
+            .eval("new (new Date(0).constructor)(1234).getTime()")
+            .unwrap(),
+        JSValue::from_number(1234.0)
+    );
+    assert_eq!(engine.eval("let B=Symbol.for('constructDateFrom'); function x(e,t){return typeof e=='function'?e(t):e&&typeof e=='object'&&B in e?e[B](t):e instanceof Date?new e.constructor(t):new Date(t)} x(new Date('2026-11-29T09:07:03.118553Z'), 1795943223118).getTime()").unwrap(), JSValue::from_number(1795943223118.0));
+}

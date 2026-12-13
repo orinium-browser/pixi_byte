@@ -22,32 +22,190 @@ fn date_now(_vm: &mut VM, _args: Vec<JSValue>) -> JSResult<JSValue> {
 }
 
 fn date_parse(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
-    let value = args
-        .get(1)
-        .map(JSValue::to_string)
-        .unwrap_or_default()
-        .trim()
-        .parse::<f64>()
-        .unwrap_or(f64::NAN);
+    let text = args.get(1).map(JSValue::to_string).unwrap_or_default();
+    let value =
+        parse_date_string(&text).unwrap_or_else(|| text.trim().parse::<f64>().unwrap_or(f64::NAN));
     Ok(JSValue::from_number(value))
+}
+
+/// Parses the ISO 8601 subset engines accept for `Date.parse` and the
+/// string form of the `Date` constructor: `YYYY-MM-DD`, optionally followed
+/// by `T` (or a space), `HH:mm[:ss[.fraction]]` and a zone designator
+/// (`Z`, `+HH:mm`, `-HHmm`, `+HH`). A missing zone is treated as UTC, which
+/// matches the rest of this implementation (the offset getter returns 0).
+/// Fractional seconds beyond milliseconds are truncated.
+fn parse_date_string(text: &str) -> Option<f64> {
+    let bytes = text.trim().as_bytes();
+    let mut pos = 0usize;
+    fn digits(bytes: &[u8], pos: &mut usize, count: usize) -> Option<i64> {
+        let mut value: i64 = 0;
+        for _ in 0..count {
+            let b = *bytes.get(*pos)?;
+            if !b.is_ascii_digit() {
+                return None;
+            }
+            value = value * 10 + (b - b'0') as i64;
+            *pos += 1;
+        }
+        Some(value)
+    }
+    fn number(bytes: &[u8], pos: &mut usize) -> Option<i64> {
+        let start = *pos;
+        let mut value: i64 = 0;
+        while let Some(&b) = bytes.get(*pos) {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            value = value * 10 + (b - b'0') as i64;
+            *pos += 1;
+        }
+        if *pos == start { None } else { Some(value) }
+    }
+    fn expect(bytes: &[u8], pos: &mut usize, b: u8) -> Option<()> {
+        if bytes.get(*pos) == Some(&b) {
+            *pos += 1;
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    let year = match bytes.get(pos) {
+        Some(b'+') | Some(b'-') => {
+            let negative = bytes[pos] == b'-';
+            pos += 1;
+            let magnitude = number(bytes, &mut pos)?;
+            if negative { -magnitude } else { magnitude }
+        }
+        _ => digits(bytes, &mut pos, 4)?,
+    };
+    expect(bytes, &mut pos, b'-')?;
+    let month = digits(bytes, &mut pos, 2)?;
+    expect(bytes, &mut pos, b'-')?;
+    let day = digits(bytes, &mut pos, 2)?;
+
+    let (hour, minute, second, millisecond, offset_ms) = if pos >= bytes.len() {
+        (0, 0, 0, 0, 0)
+    } else {
+        match bytes[pos] {
+            b'T' | b't' | b' ' => pos += 1,
+            _ => return None,
+        }
+        let hour = digits(bytes, &mut pos, 2)?;
+        expect(bytes, &mut pos, b':')?;
+        let minute = digits(bytes, &mut pos, 2)?;
+        let mut second = 0i64;
+        let mut millisecond = 0i64;
+        if bytes.get(pos) == Some(&b':') {
+            pos += 1;
+            second = digits(bytes, &mut pos, 2)?;
+            if matches!(bytes.get(pos), Some(b'.') | Some(b',')) {
+                pos += 1;
+                let start = pos;
+                let mut fraction = String::new();
+                while let Some(&b) = bytes.get(pos) {
+                    if !b.is_ascii_digit() {
+                        break;
+                    }
+                    fraction.push(b as char);
+                    pos += 1;
+                }
+                if pos == start {
+                    return None;
+                }
+                while fraction.len() < 3 {
+                    fraction.push('0');
+                }
+                millisecond = fraction[..3].parse().ok()?;
+            }
+        }
+        let mut offset_ms = 0i64;
+        match bytes.get(pos) {
+            None => {}
+            Some(b'Z') | Some(b'z') => pos += 1,
+            Some(b'+') | Some(b'-') => {
+                let sign = if bytes[pos] == b'-' { -1 } else { 1 };
+                pos += 1;
+                let off_hour = digits(bytes, &mut pos, 2)?;
+                let off_minute = if bytes.get(pos) == Some(&b':') {
+                    pos += 1;
+                    digits(bytes, &mut pos, 2)?
+                } else if pos < bytes.len() && bytes[pos].is_ascii_digit() {
+                    digits(bytes, &mut pos, 2)?
+                } else {
+                    0
+                };
+                if off_hour > 23 || off_minute > 59 {
+                    return None;
+                }
+                offset_ms = sign * (off_hour * 3_600_000 + off_minute * 60_000);
+            }
+            _ => return None,
+        }
+        (hour, minute, second, millisecond, offset_ms)
+    };
+    if pos != bytes.len() || !(1..=12).contains(&month) || minute > 59 || second > 60 {
+        return None;
+    }
+    if hour == 24 && (minute != 0 || second != 0 || millisecond != 0) {
+        return None;
+    }
+    if hour > 24 {
+        return None;
+    }
+    let leap = year.rem_euclid(4) == 0 && (year.rem_euclid(100) != 0 || year.rem_euclid(400) == 0);
+    let days_in_month = [
+        31,
+        i64::from(leap) + 28,
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ][(month - 1) as usize];
+    if day < 1 || day > days_in_month {
+        return None;
+    }
+    let days = days_from_civil(year as i32, month as u32, day);
+    Some(
+        days as f64 * 86_400_000.0
+            + (hour * 3_600_000 + minute * 60_000 + second * 1_000 + millisecond - offset_ms)
+                as f64,
+    )
 }
 
 fn date_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let milliseconds = match args.get(1) {
         None => epoch_milliseconds().floor(),
         Some(v) if &JSValue::undefined() == v => epoch_milliseconds().floor(),
+        Some(value) if value.kind() == JsValueKind::String => {
+            parse_date_string(&value.to_string()).unwrap_or(f64::NAN)
+        }
         Some(value) => vm.to_number_value(value.clone())?,
     };
-    let this = if let Some(v) = args.first()
+    let this = args.first().cloned();
+    if let Some(v) = &this
         && JsValueKind::Object == v.kind()
     {
-        v.as_object().unwrap()
-    } else {
-        return Ok(JSValue::undefined());
-    };
-    this.borrow_mut()
-        .set(DATE_VALUE.to_string(), JSValue::from_number(milliseconds));
-    Ok(JSValue::undefined())
+        let object = v.as_object().unwrap();
+        object
+            .borrow_mut()
+            .set(DATE_VALUE.to_string(), JSValue::from_number(milliseconds));
+    }
+    // Return this when it was supplied by the construct machinery (direct
+    // `new Date(...)` or a subclass instance created for `super(...)`); the
+    // VM already returns `this` when a constructor returns a non-object,
+    // and returning it here keeps the `__date_value__` slot attached to the
+    // exact object the subclass keeps using.
+    match this {
+        Some(v) if v.kind() == JsValueKind::Object => Ok(v),
+        _ => Ok(JSValue::undefined()),
+    }
 }
 
 fn date_call(_vm: &mut VM, _args: Vec<JSValue>) -> JSResult<JSValue> {
@@ -69,12 +227,33 @@ fn date_value(args: &[JSValue], method: &str) -> JSResult<f64> {
         }
     };
 
-    match this.borrow().get(DATE_VALUE).kind() {
-        JsValueKind::Number => Ok(this.borrow().get(DATE_VALUE).as_number().unwrap()),
-        _ => Err(crate::error::JSError::TypeError(format!(
-            "Date.prototype.{method}: invalid receiver"
-        ))),
+    // The time value may live on the object the superclass construct
+    // produced while `this` is a further subclass instance delegating to it
+    // through the prototype chain (Svelte's reactive `Date` wrapper stores
+    // its derived `#e` source separately and forwards `a[e].apply(this)`).
+    // Walk the prototype chain for a numeric `__date_value__` slot.
+    let mut current = Some(this.clone());
+    while let Some(obj) = current {
+        let (value, proto) = {
+            let borrowed = obj.borrow();
+            (borrowed.get(DATE_VALUE), borrowed.get_prototype())
+        };
+        if value.kind() == JsValueKind::Number {
+            return Ok(value.as_number().unwrap());
+        }
+        // `get_prototype` above only reports an explicit prototype link; fall
+        // back to the ordinary `__proto__` property walk via `get`.
+        current = proto.or_else(|| {
+            let p = obj.borrow().get("__proto__");
+            p.as_object()
+        });
+        if current.as_ref().is_some_and(|c| Rc::ptr_eq(c, &obj)) {
+            break;
+        }
     }
+    Err(crate::error::JSError::TypeError(format!(
+        "Date.prototype.{method}: invalid receiver"
+    )))
 }
 
 fn date_get_time(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
@@ -665,18 +844,26 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
         "__construct__".to_string(),
         JSValue::from_native_function(date_constructor),
     );
-    date.set(
-        "prototype".to_string(),
-        JSValue::from_object(Rc::new(RefCell::new(prototype))),
-    );
     date.set("now".to_string(), JSValue::from_native_function(date_now));
     date.set(
         "parse".to_string(),
         JSValue::from_native_function(date_parse),
     );
     date.set("UTC".to_string(), JSValue::from_native_function(date_utc));
-    global.borrow_mut().set(
-        "Date".to_string(),
-        JSValue::from_object(Rc::new(RefCell::new(date))),
+    let date_rc = Rc::new(RefCell::new(date));
+    // `Date.prototype.constructor === Date`, as the spec requires. Without
+    // this back-reference the lookup fell through to the `Object`
+    // constructor, so `new d.constructor(...)` produced a plain object
+    // with no Date methods (date-fns hits exactly this path).
+    prototype.set(
+        "constructor".to_string(),
+        JSValue::from_object(Rc::clone(&date_rc)),
     );
+    date_rc.borrow_mut().set(
+        "prototype".to_string(),
+        JSValue::from_object(Rc::new(RefCell::new(prototype))),
+    );
+    global
+        .borrow_mut()
+        .set("Date".to_string(), JSValue::from_object(date_rc));
 }
