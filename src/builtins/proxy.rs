@@ -1,6 +1,8 @@
 use crate::error::{JSError, JSResult};
 use crate::value::JSValue;
-use crate::value::jsobject::{HOST_GET_PROPERTY, HOST_SET_PROPERTY, JSObject, Property};
+use crate::value::jsobject::{
+    HOST_GET_PROPERTY, HOST_OWN_KEYS, HOST_SET_PROPERTY, JSObject, Property,
+};
 use crate::value::jsvalue::BoundFunctionData;
 use crate::vm::VM;
 use std::cell::RefCell;
@@ -40,6 +42,10 @@ fn proxy_constructor(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     proxy.define_property(
         HOST_SET_PROPERTY.to_string(),
         internal_property(JSValue::from_native_function(proxy_set)),
+    );
+    proxy.define_property(
+        HOST_OWN_KEYS.to_string(),
+        internal_property(JSValue::from_native_function(proxy_own_keys)),
     );
     let proxy = Rc::new(RefCell::new(proxy));
     if vm.is_callable(&target) {
@@ -89,6 +95,8 @@ fn internal_property(value: JSValue) -> Property {
 fn proxy_get(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let receiver = args.first().cloned().unwrap_or(JSValue::undefined());
     let key = args.get(1).cloned().unwrap_or(JSValue::undefined());
+    // `Reflect.get` forwards an explicit receiver as args[2].
+    let trap_receiver = args.get(2).cloned().unwrap_or_else(|| receiver.clone());
     let proxy = match receiver.as_object() {
         Some(o) => o,
         None => return Ok(JSValue::undefined()),
@@ -98,7 +106,7 @@ fn proxy_get(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     if let Some(handler_object) = handler.as_object() {
         let trap = handler_object.borrow().get("get");
         if !trap.clone().is_undefined() && !trap.clone().is_null() {
-            return vm.call(trap, handler, vec![target, key, receiver]);
+            return vm.call(trap, handler, vec![target, key, trap_receiver]);
         }
     }
     if let Some(object) = target.as_object() {
@@ -117,6 +125,8 @@ fn proxy_set(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let receiver = args.first().cloned().unwrap_or(JSValue::undefined());
     let key = args.get(1).cloned().unwrap_or(JSValue::undefined());
     let value = args.get(2).cloned().unwrap_or(JSValue::undefined());
+    // `Reflect.set` forwards an explicit receiver as args[3].
+    let trap_receiver = args.get(3).cloned().unwrap_or_else(|| receiver.clone());
     let proxy = match receiver.as_object() {
         Some(o) => o,
         None => return Ok(JSValue::from_bool(false)),
@@ -126,7 +136,7 @@ fn proxy_set(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     if let Some(handler_object) = handler.as_object() {
         let trap = handler_object.borrow().get("set");
         if !trap.clone().is_undefined() && !trap.clone().is_null() {
-            return vm.call(trap, handler, vec![target, key, value, receiver]);
+            return vm.call(trap, handler, vec![target, key, value, trap_receiver]);
         }
     }
     if let Some(object) = target.as_object() {
@@ -158,6 +168,35 @@ fn proxy_call(vm: &mut VM, mut args: Vec<JSValue>) -> JSResult<JSValue> {
         }
     }
     vm.call(target, this_arg, call_args)
+}
+
+fn proxy_parts(vm: &mut VM, receiver: &JSValue) -> Option<(JSValue, JSValue)> {
+    let proxy = receiver.as_object()?;
+    let target = proxy.borrow().get(PROXY_TARGET);
+    let handler = proxy.borrow().get(PROXY_HANDLER);
+    let _ = vm;
+    Some((target, handler))
+}
+
+fn trap_value(handler: &JSValue, name: &str) -> JSValue {
+    handler
+        .as_object()
+        .map(|o| o.borrow().get(name))
+        .unwrap_or(JSValue::undefined())
+}
+
+/// `[[OwnPropertyKeys]]` for proxies: run the `ownKeys` trap when present,
+/// otherwise forward to the target. The result is a JS array value.
+fn proxy_own_keys(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    let receiver = args.first().cloned().unwrap_or(JSValue::undefined());
+    let Some((target, handler)) = proxy_parts(vm, &receiver) else {
+        return Ok(vm.array_from_values(Vec::new()));
+    };
+    let trap = trap_value(&handler, "ownKeys");
+    if vm.is_callable(&trap) {
+        return vm.call(trap, handler, vec![target]);
+    }
+    Ok(vm.own_keys_array(&target))
 }
 
 pub fn install(global: &Rc<RefCell<JSObject>>) {

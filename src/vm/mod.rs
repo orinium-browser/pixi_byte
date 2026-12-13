@@ -1784,10 +1784,14 @@ impl VM {
                     && (JsValueKind::Object, JsValueKind::Object) == (target.kind(), source.kind())
                 {
                     let target = target.as_object().unwrap();
-                    let source = source.as_object().unwrap();
-                    let keys = source.borrow().enumerable_keys();
+                    let source_value = source.clone();
+                    let keys = self.enumerable_own_keys(&source_value);
                     for key in keys {
-                        let value = source.borrow().get(&key);
+                        let value = self.get_property_with_receiver(
+                            &source_value,
+                            &JSValue::from_string(key.clone()),
+                            &source_value,
+                        )?;
                         target.borrow_mut().set(key, value);
                     }
                 }
@@ -1804,13 +1808,25 @@ impl VM {
                 }
                 let mut result =
                     crate::value::JSObject::with_prototype(Some(Rc::clone(&self.object_prototype)));
-                if let Some(source) = source.as_object() {
-                    let intern = chunk.intern.borrow();
-                    for key in source.borrow().enumerable_keys() {
-                        let is_excluded = excluded.iter().any(|&id| intern.name(id) == key)
-                            || computed_keys.contains(&key);
+                if source.as_object().is_some() {
+                    let excluded_names: Vec<String> = {
+                        let intern = chunk.intern.borrow();
+                        excluded
+                            .iter()
+                            .map(|&id| intern.name(id).to_string())
+                            .collect()
+                    };
+                    let source_value = source.clone();
+                    let keys = self.enumerable_own_keys(&source_value);
+                    for key in keys {
+                        let is_excluded =
+                            excluded_names.contains(&key) || computed_keys.contains(&key);
                         if !is_excluded {
-                            let value = source.borrow().get(&key);
+                            let value = self.get_property_with_receiver(
+                                &source_value,
+                                &JSValue::from_string(key.clone()),
+                                &source_value,
+                            )?;
                             result.set(key, value);
                         }
                     }
@@ -2356,11 +2372,12 @@ impl VM {
             Opcode::Enumerate => {
                 let value = self.pop()?;
                 let keys = match value.kind() {
-                    JsValueKind::Object => value
-                        .as_object()
-                        .unwrap()
-                        .borrow()
-                        .enumerable_keys()
+                    JsValueKind::Object
+                    | JsValueKind::Function
+                    | JsValueKind::ArrowFunction
+                    | JsValueKind::BoundFunction
+                    | JsValueKind::NativeFunction => self
+                        .enumerable_keys_for_in(&value)
                         .into_iter()
                         .map(JSValue::from_string)
                         .collect(),
@@ -2571,14 +2588,327 @@ impl VM {
     /// Sets `target[key] = value` honouring accessors, writability and the
     /// prototype chain. Host-provided `Reflect.set` routes through this so it
     /// behaves like the engine's own property writes.
-    pub fn set_property(
+    pub fn set_property(&mut self, target: &JSValue, key: JSValue, value: JSValue) -> JSResult<()> {
+        let mut key_scratch = String::new();
+        self.set_object_property(target, key, value, &mut key_scratch)
+    }
+
+    /// `Reflect.get(target, key[, receiver])` backing: walks `target`'s
+    /// prototype chain and calls any getter with `receiver` as `this`.
+    /// Host objects (proxies) receive the receiver as an extra argument
+    /// after the key, so their traps can forward it.
+    pub fn get_property_with_receiver(
+        &mut self,
+        target: &JSValue,
+        key: &JSValue,
+        receiver: &JSValue,
+    ) -> JSResult<JSValue> {
+        let mut scratch = String::new();
+        let key_string = key_str(key, &mut scratch).to_string();
+        let object_ref = match target.kind() {
+            JsValueKind::Object => Some(target.as_object().unwrap()),
+            JsValueKind::Function
+            | JsValueKind::ArrowFunction
+            | JsValueKind::BoundFunction
+            | JsValueKind::NativeFunction => self.ensure_callable_object(target),
+            _ => None,
+        };
+        let Some(object_ref) = object_ref else {
+            return Err(JSError::TypeError(
+                "Reflect.get: target must be an object".to_string(),
+            ));
+        };
+        if let Some(property) = object_ref.borrow().lookup_property_descriptor(&key_string) {
+            if let Some(getter) = property.getter {
+                return self.call(getter, receiver.clone(), Vec::new());
+            }
+            return Ok(property.value);
+        }
+        let host_getter = object_ref
+            .borrow()
+            .get(crate::value::jsobject::HOST_GET_PROPERTY);
+        if host_getter.is_callable() && !host_getter.is_object() {
+            return self.call(
+                host_getter,
+                target.clone(),
+                vec![key.clone(), receiver.clone()],
+            );
+        }
+        if target.kind() == JsValueKind::Object {
+            Ok(self.object_fallback_property(&object_ref, &key_string))
+        } else {
+            Ok(self.function_prototype.borrow().get(&key_string))
+        }
+    }
+
+    /// `[[OwnPropertyKeys]]` as a JS array value, honouring Proxy traps.
+    pub fn own_keys_array(&mut self, target: &JSValue) -> JSValue {
+        let object_ref = match target.kind() {
+            JsValueKind::Object => target.as_object(),
+            JsValueKind::Function
+            | JsValueKind::ArrowFunction
+            | JsValueKind::BoundFunction
+            | JsValueKind::NativeFunction => self.ensure_callable_object(target),
+            _ => None,
+        };
+        let Some(object_ref) = object_ref else {
+            return self.array_from_values(Vec::new());
+        };
+        let host_own_keys = object_ref
+            .borrow()
+            .get(crate::value::jsobject::HOST_OWN_KEYS);
+        if host_own_keys.is_callable() && !host_own_keys.is_object() {
+            // `proxy_own_keys` already falls back to the target's own keys
+            // when no trap exists, so calling it here cannot recurse back
+            // into this helper. (Traps that call Reflect.ownKeys on the
+            // *target* are fine; traps calling it on the proxy itself
+            // would recurse, as in spec terms they must not.)
+            match self.call(host_own_keys, target.clone(), vec![]) {
+                Ok(value) => return value,
+                Err(_) => return self.array_from_values(Vec::new()),
+            }
+        }
+        let names = object_ref.borrow().own_property_names();
+        self.array_from_values(names.into_iter().map(JSValue::from_string).collect())
+    }
+
+    /// Enumerable string keys honouring Proxy `ownKeys` traps and
+    /// per-key enumerable filtering via `getOwnPropertyDescriptor`.
+    /// Used by spread/`for-in` enumeration. Internal engine keys are
+    /// excluded unless a trap supplies them.
+    pub fn enumerable_own_keys(&mut self, target: &JSValue) -> Vec<String> {
+        // `Object.keys` semantics (own only) is the default for spread.
+        self.enumerable_keys_impl(target, false)
+    }
+
+    /// Like [`Self::enumerable_own_keys`] but with prototype-chain keys
+    /// for non-proxy objects (`for-in` semantics).
+    pub fn enumerable_keys_for_in(&mut self, target: &JSValue) -> Vec<String> {
+        self.enumerable_keys_impl(target, true)
+    }
+
+    fn enumerable_keys_impl(&mut self, target: &JSValue, include_inherited: bool) -> Vec<String> {
+        let object_ref = match target.kind() {
+            JsValueKind::Object => target.as_object(),
+            JsValueKind::Function
+            | JsValueKind::ArrowFunction
+            | JsValueKind::BoundFunction
+            | JsValueKind::NativeFunction => self.ensure_callable_object(target),
+            _ => None,
+        };
+        let Some(object_ref) = object_ref else {
+            return Vec::new();
+        };
+        let host_own_keys = object_ref
+            .borrow()
+            .get(crate::value::jsobject::HOST_OWN_KEYS);
+        let has_host = host_own_keys.is_callable() && !host_own_keys.is_object();
+        if !has_host {
+            if include_inherited
+                && !matches!(
+                    target.kind(),
+                    JsValueKind::Function
+                        | JsValueKind::ArrowFunction
+                        | JsValueKind::BoundFunction
+                        | JsValueKind::NativeFunction
+                )
+            {
+                return object_ref.borrow().enumerable_keys();
+            }
+            return object_ref.borrow().keys();
+        }
+        let Ok(array_value) = self.call(host_own_keys, target.clone(), vec![]) else {
+            return Vec::new();
+        };
+        let Some(array_object) = array_value.as_object() else {
+            return Vec::new();
+        };
+        let len = array_object.borrow().get("length").to_number();
+        let len = if len.is_finite() && len > 0.0 {
+            len as usize
+        } else {
+            0
+        };
+        let mut out: Vec<String> = Vec::new();
+        for index in 0..len {
+            let raw_key = array_object.borrow().get_index(index);
+            let Ok(key) = self.to_property_key(raw_key) else {
+                continue;
+            };
+            if out.contains(&key) {
+                continue;
+            }
+            // Filter by enumerability via the descriptor trap when present.
+            let enumerable =
+                match self.proxy_descriptor_value(target, &JSValue::from_string(key.clone())) {
+                    x if x.is_undefined() => true,
+                    desc => desc
+                        .as_object()
+                        .map(|d| d.borrow().get("enumerable").to_boolean())
+                        .unwrap_or(true),
+                };
+            if enumerable {
+                out.push(key);
+            }
+        }
+        out
+    }
+
+    /// Descriptor via the proxy `getOwnPropertyDescriptor` trap when the
+    /// target is a proxy with one; otherwise the target's own descriptor.
+    pub fn proxy_descriptor_value(&mut self, target: &JSValue, key: &JSValue) -> JSValue {
+        // The proxy builtin stores its descriptor forwarding under a
+        // companion host slot; check for a trap-carrying handler object.
+        if let Some(proxy_object) = target.as_object() {
+            let handler = proxy_object.borrow().get("__proxy_handler__");
+            if let Some(handler_object) = handler.as_object() {
+                let trap = handler_object.borrow().get("getOwnPropertyDescriptor");
+                if self.is_callable(&trap) {
+                    let proxy_target = proxy_object.borrow().get("__proxy_target__");
+                    return self
+                        .call(trap, handler, vec![proxy_target, key.clone()])
+                        .unwrap_or_else(|_| JSValue::undefined());
+                }
+            }
+        }
+        self.own_property_descriptor_value(target, key)
+    }
+
+    /// `[[GetOwnProperty]]` as a JS descriptor object or `undefined`,
+    /// honouring the Proxy `getOwnPropertyDescriptor` trap function stored
+    /// by the proxy builtin (via HOST_OWN_KEYS companion is not used;
+    /// proxies forward through `proxy_get_own_property_descriptor` when
+    /// callers use this helper on a proxy target with a descriptor trap).
+    pub fn own_property_descriptor_value(&mut self, target: &JSValue, key: &JSValue) -> JSValue {
+        let object_ref = match target.kind() {
+            JsValueKind::Object => target.as_object(),
+            JsValueKind::Function
+            | JsValueKind::ArrowFunction
+            | JsValueKind::BoundFunction
+            | JsValueKind::NativeFunction => self.ensure_callable_object(target),
+            _ => None,
+        };
+        let Some(object_ref) = object_ref else {
+            return JSValue::undefined();
+        };
+        let Ok(key_string) = self.to_property_key(key.clone()) else {
+            return JSValue::undefined();
+        };
+        match object_ref.borrow().get_property_descriptor(&key_string) {
+            Some(prop) => crate::builtins::object::descriptor_object(prop),
+            None => JSValue::undefined(),
+        }
+    }
+
+    /// `Reflect.set(target, key, value[, receiver])` backing: like
+    /// [`Self::set_property`] but returns whether the write succeeded and
+    /// honours a distinct `receiver` (setters run with it as `this`,
+    /// plain data properties are created on it). Host objects (proxies)
+    /// receive the receiver as an extra argument after the value, so
+    /// their traps can forward it.
+    pub fn set_property_with_receiver(
         &mut self,
         target: &JSValue,
         key: JSValue,
         value: JSValue,
-    ) -> JSResult<()> {
-        let mut key_scratch = String::new();
-        self.set_object_property(target, key, value, &mut key_scratch)
+        receiver: &JSValue,
+    ) -> JSResult<bool> {
+        let mut scratch = String::new();
+        let key_string = key_str(&key, &mut scratch).to_string();
+        let key_index = crate::value::jsobject::canonical_array_index(&key_string);
+        let object_ref = match target.kind() {
+            JsValueKind::Object => Some(target.as_object().unwrap()),
+            JsValueKind::Function
+            | JsValueKind::ArrowFunction
+            | JsValueKind::BoundFunction
+            | JsValueKind::NativeFunction => self.ensure_callable_object(target),
+            _ => None,
+        };
+        let Some(object_ref) = object_ref else {
+            return Err(JSError::TypeError(
+                "Reflect.set: target must be an object".to_string(),
+            ));
+        };
+        if let Some(property) = object_ref.borrow().lookup_property_descriptor(&key_string) {
+            if let Some(setter) = property.setter {
+                self.call(setter, receiver.clone(), vec![value])?;
+                return Ok(true);
+            }
+            if property.getter.is_some() || !property.writable {
+                return Ok(false);
+            }
+        }
+        let host_setter = object_ref
+            .borrow()
+            .get(crate::value::jsobject::HOST_SET_PROPERTY);
+        if host_setter.is_callable() && !host_setter.is_object() {
+            let result = self.call(
+                host_setter,
+                target.clone(),
+                vec![key, value, receiver.clone()],
+            )?;
+            return Ok(result.to_boolean());
+        }
+        let receiver_ref = match receiver.kind() {
+            JsValueKind::Object => receiver.as_object(),
+            JsValueKind::Function
+            | JsValueKind::ArrowFunction
+            | JsValueKind::BoundFunction
+            | JsValueKind::NativeFunction => self.ensure_callable_object(receiver),
+            _ => None,
+        };
+        let Some(receiver_ref) = receiver_ref else {
+            return Ok(false);
+        };
+        // This engine's proxies keep their state on the target (see the
+        // fallback in `proxy_set`), so writing to the target preserves
+        // read-back through the trap. Plain receivers get an own
+        // property, per [[Set]].
+        let receiver_is_host = {
+            let borrowed = receiver_ref.borrow();
+            let getter = borrowed.get(crate::value::jsobject::HOST_GET_PROPERTY);
+            let setter = borrowed.get(crate::value::jsobject::HOST_SET_PROPERTY);
+            (getter.is_callable() && !getter.is_object())
+                || (setter.is_callable() && !setter.is_object())
+        };
+        let dest_ref = if Rc::ptr_eq(&receiver_ref, &object_ref) || receiver_is_host {
+            object_ref
+        } else {
+            receiver_ref
+        };
+        if key_string == "length" && dest_ref.borrow().is_array() {
+            if !dest_ref.borrow_mut().set_str(&key_string, value) {
+                return Ok(false);
+            }
+        } else {
+            dest_ref.borrow_mut().set_str(&key_string, value);
+        }
+        update_array_length_after_index_write(&dest_ref, key_index);
+        Ok(true)
+    }
+
+    /// The prototype object for `Object(primitive)` (`String.prototype`
+    /// for a string, and so on), if this engine models one.
+    fn primitive_wrapper_prototype(&mut self, value: &JSValue) -> Option<Rc<RefCell<JSObject>>> {
+        let proto_name = match value.kind() {
+            JsValueKind::String => "String",
+            JsValueKind::Number => "Number",
+            JsValueKind::Boolean => "Boolean",
+            JsValueKind::BigInt => "BigInt",
+            _ => return None,
+        };
+        let global = self.global_object.clone();
+        let ctor = global.borrow().get(proto_name);
+        if !ctor.is_object() {
+            return None;
+        }
+        let ctor_ref = ctor.as_object()?;
+        let proto = ctor_ref.borrow().get("prototype");
+        if proto.is_object() {
+            proto.as_object()
+        } else {
+            None
+        }
     }
 
     fn set_object_property(

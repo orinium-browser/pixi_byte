@@ -20,6 +20,9 @@ pub const HOST_SET_PROPERTY: &str = "__host_set_property__";
 /// Property name used by host constructors to implement `instanceof`.
 pub const HOST_HAS_INSTANCE: &str = "__host_has_instance__";
 
+/// Property name used by host objects (proxies) to enumerate own keys.
+pub const HOST_OWN_KEYS: &str = "__host_own_keys__";
+
 /// 正準な配列インデックス（`"0"` から `"4294967294"` まで・先頭ゼロなし）なら
 /// その index を返します。それ以外は `None` を返します。
 ///

@@ -585,7 +585,7 @@ fn accessor_descriptor_enumeration() {
     drop(target_mut);
 
     let keys = target_rc.borrow().keys();
-    assert!(keys.contains(&"a".to_string()));
+    assert!(keys.iter().any(|i| i == "a"));
 }
 
 fn host_property_hooks_handle_missing_properties() {
@@ -1740,6 +1740,62 @@ fn proxy_internal_properties_do_not_leak_through_enumeration() {
     assert_eq!(result, JSValue::from_bool(true));
 }
 
+fn proxy_own_keys_trap_drives_spread_and_keys() {
+    let mut engine = JSEngine::new();
+    let result = engine
+        .eval(
+            r#"
+                const target = { crate: { id: "ui_layout" }, other: 1 };
+                const proxy = new Proxy(target, {
+                    ownKeys(t) { return Reflect.ownKeys(t); },
+                    getOwnPropertyDescriptor(t, k) { return Reflect.getOwnPropertyDescriptor(t, k); }
+                });
+                const merged = { ...{}, ...proxy };
+                const plain = new Proxy(target, {});
+                const mergedPlain = { ...plain };
+                const withTrapGet = new Proxy(target, {
+                    get(t, k) { return t[k]; },
+                    ownKeys(t) { return ["crate"]; },
+                    getOwnPropertyDescriptor(t, k) { return { enumerable: true, configurable: true, value: t[k] }; }
+                });
+                const mergedTrap = { ...withTrapGet };
+                merged.crate.id === "ui_layout" &&
+                merged.other === 1 &&
+                mergedPlain.crate.id === "ui_layout" &&
+                Object.keys(proxy).length === 2 && Object.keys(proxy).includes("crate") && Object.keys(proxy).includes("other") &&
+                mergedTrap.crate.id === "ui_layout" &&
+                Object.keys(withTrapGet).join("|") === "crate";
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, JSValue::from_bool(true));
+}
+
+fn proxy_get_own_property_descriptor_trap_is_invoked() {
+    let mut engine = JSEngine::new();
+    let result = engine
+        .eval(
+            r#"
+                const proxy = new Proxy({ a: 1 }, {
+                    getOwnPropertyDescriptor(target, key) {
+                        if (key === "virtual") {
+                            return { value: 42, writable: true, enumerable: true, configurable: true };
+                        }
+                        return Object.getOwnPropertyDescriptor(target, key);
+                    }
+                });
+                const virtualDesc = Object.getOwnPropertyDescriptor(proxy, "virtual");
+                const ownDesc = Object.getOwnPropertyDescriptor(proxy, "a");
+                const descs = Object.getOwnPropertyDescriptors(proxy);
+                virtualDesc.value === 42 &&
+                ownDesc.value === 1 &&
+                !("__host_own_keys__" in descs);
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, JSValue::from_bool(true));
+}
+
 fn callable_proxy_forwards_calls_and_apply_traps() {
     let mut engine = JSEngine::new();
     let result = engine
@@ -1955,6 +2011,8 @@ fn suite_new_expression_2() {
 fn suite_proxy() {
     proxy_get_and_set_traps_are_invoked();
     proxy_internal_properties_do_not_leak_through_enumeration();
+    proxy_own_keys_trap_drives_spread_and_keys();
+    proxy_get_own_property_descriptor_trap_is_invoked();
     callable_proxy_forwards_calls_and_apply_traps();
     callable_proxy_forwards_function_properties_and_class_construction();
 }

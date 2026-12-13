@@ -662,17 +662,15 @@ fn object_get_own_property_descriptor(
     let key = vm.to_property_key(prop_name)?;
 
     // getOwnPropertyDescriptor は own property のみを見る（prototype chain は辿らない）
-    let prop = obj.borrow().get_property_descriptor(&key);
-
-    Ok(match prop {
-        Some(prop) => create_property_descriptor(prop),
-        None => JSValue::undefined(),
-    })
+    // Proxy の場合は getOwnPropertyDescriptor トラップへ委譲する。
+    let obj_value = JSValue::from_object(obj);
+    let key_value = JSValue::from_string(key);
+    Ok(vm.proxy_descriptor_value(&obj_value, &key_value))
 }
 
 /// `Property` から descriptor object を構築します。
 /// accessor descriptor なら `get`/`set`、data descriptor なら `value`/`writable` を持つ。
-fn create_property_descriptor(prop: crate::value::jsobject::Property) -> JSValue {
+pub(crate) fn descriptor_object(prop: crate::value::jsobject::Property) -> JSValue {
     let mut desc = JSObject::new();
     if prop.getter.is_some() || prop.setter.is_some() {
         desc.set(
@@ -698,6 +696,39 @@ fn create_property_descriptor(prop: crate::value::jsobject::Property) -> JSValue
     JSValue::from_object(Rc::new(RefCell::new(desc)))
 }
 
+/// Object.getOwnPropertyDescriptors(obj)
+fn object_get_own_property_descriptors(
+    vm: &mut crate::vm::VM,
+    args: Vec<JSValue>,
+) -> JSResult<JSValue> {
+    let args = object_static_arguments(vm, args);
+    let Some(value) = args.into_iter().next() else {
+        return Err(JSError::TypeError(
+            "Object.getOwnPropertyDescriptors: missing arguments".to_string(),
+        ));
+    };
+    let obj = vm.to_object(value)?;
+    let mut result = JSObject::new();
+    let keys = obj.borrow().own_property_names();
+    for key in keys {
+        if matches!(
+            key.as_str(),
+            "__call__"
+                | "__construct__"
+                | "__host_get_property__"
+                | "__host_set_property__"
+                | "__host_has_instance__"
+                | "__host_own_keys__"
+        ) {
+            continue;
+        }
+        if let Some(desc) = obj.borrow().get_property_descriptor(&key) {
+            result.set(key, descriptor_object(desc));
+        }
+    }
+    Ok(JSValue::from_object(Rc::new(RefCell::new(result))))
+}
+
 /// Object.keys(obj)
 fn object_keys(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let args = object_static_arguments(vm, args);
@@ -707,12 +738,11 @@ fn object_keys(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValue> 
         ));
     };
     let keys = if let Some(object) = enumerable_object(vm, &value) {
-        object
-            .borrow()
-            .keys()
+        let _ = object;
+        vm.enumerable_own_keys(&value)
             .into_iter()
             .map(JSValue::from_string)
-            .collect()
+            .collect::<Vec<_>>()
     } else {
         match value.kind() {
             JsValueKind::Null | JsValueKind::Undefined => {
@@ -1069,6 +1099,10 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
     obj.set(
         "getOwnPropertyDescriptor".to_string(),
         JSValue::from_native_function(object_get_own_property_descriptor),
+    );
+    obj.set(
+        "getOwnPropertyDescriptors".to_string(),
+        JSValue::from_native_function(object_get_own_property_descriptors),
     );
     obj.set(
         "keys".to_string(),
