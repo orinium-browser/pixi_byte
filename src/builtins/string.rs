@@ -86,6 +86,59 @@ fn string_raw(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     Ok(JSValue::from_string(output))
 }
 
+fn string_replace_all(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    let input = receiver(&args, "replaceAll")?;
+    let search = args.get(1).cloned().unwrap_or(JSValue::undefined());
+    let replacement = args.get(2).cloned().unwrap_or(JSValue::undefined());
+
+    if JsValueKind::Object == search.kind() && regexp::is_regexp(&search.as_object().unwrap()) {
+        if !regexp::flags(&search.as_object().unwrap()).contains('g') {
+            return Err(crate::error::JSError::TypeError(
+                "replaceAll must be called with a global RegExp".to_string(),
+            ));
+        }
+        return string_replace(vm, args);
+    }
+
+    let needle = vm.to_string_value(search)?;
+    if needle.is_empty() {
+        let replacement = vm.to_string_value(replacement)?;
+        let mut output = String::new();
+        for (index, ch) in input.chars().enumerate() {
+            if index > 0 {
+                output.push_str(&replacement);
+            }
+            output.push(ch);
+        }
+        if !input.is_empty() {
+            output.push_str(&replacement);
+        }
+        return Ok(JSValue::from_string(output));
+    }
+
+    let replacement_text = if replacement.is_callable() {
+        None
+    } else {
+        Some(vm.to_string_value(replacement.clone())?)
+    };
+    let mut output = String::new();
+    let mut rest = input.as_str();
+    while let Some(index) = rest.find(&needle) {
+        output.push_str(&rest[..index]);
+        match &replacement_text {
+            Some(text) => output.push_str(text),
+            None => {
+                let matched = JSValue::from_string(needle.clone());
+                let value = vm.call(replacement.clone(), JSValue::undefined(), vec![matched])?;
+                output.push_str(&vm.to_string_value(value)?);
+            }
+        }
+        rest = &rest[index + needle.len()..];
+    }
+    output.push_str(rest);
+    Ok(JSValue::from_string(output))
+}
+
 fn string_concat(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let mut output = receiver(&args, "concat")?;
     for value in args.into_iter().skip(1) {
@@ -217,15 +270,15 @@ fn string_split(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     // receiver が共有ベース（Rc<str>）を持つ場合はそれをそのまま使い、入力全体の
     // コピーを避ける。`StrSlice` receiver はベースをコピー 0 で共有し、所有文字列
     // receiver は本体を 1 回だけコピーしてベースにする。
-    let (base, base_offset) = match this.as_shared_string() {
+    let (base, base_offset, base_len) = match this.as_shared_string() {
         Some(shared) => shared,
-        None => (
-            // Box<str> から Rc<str> への変換。文字列本体のコピーはここで 1 回だけ発生する
-            Rc::from(this.to_string().as_str()),
-            0,
-        ),
+        None => {
+            let s = this.to_string();
+            let len = s.len();
+            (Rc::from(s.as_str()), 0, len)
+        }
     };
-    let input: &str = &base[base_offset..];
+    let input: &str = &base[base_offset..base_offset + base_len];
 
     // セパレータ省略時（および undefined 指定時）は入力全体そのものを返す。
     // 共有ベースが手元にあるので、追加コピーを経由せず1要素の StrSlice を作れる。
@@ -243,14 +296,81 @@ fn string_split(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
                 parts.push(JSValue::str_slice_from_shared(&base, full_range));
             }
             JsValueKind::Object if regexp::is_regexp(&value.as_object().unwrap()) => {
-                for (start, end) in regexp::compile(&value.as_object().unwrap())?
-                    .split(input)
-                    .into_iter()
-                    .take(limit)
-                {
+                let re_obj = value.as_object().unwrap();
+                let regex = regexp::compile(&re_obj)?;
+                let mut last_end = 0usize;
+                let mut search_start = 0usize;
+                let mut done = false;
+                while !done && parts.len() < limit {
+                    let Some(captures) = regex.captures_at(input, search_start) else {
+                        break;
+                    };
+                    let Some((match_start, match_end)) = captures.first().and_then(|c| *c) else {
+                        break;
+                    };
+                    // Avoid infinite loop on zero-width matches.
+                    if match_end == last_end && match_end == search_start {
+                        if search_start >= input.len() {
+                            break;
+                        }
+                        // Advance by one Unicode scalar.
+                        let mut next = search_start + 1;
+                        while next < input.len() && !input.is_char_boundary(next) {
+                            next += 1;
+                        }
+                        search_start = next;
+                        continue;
+                    }
+                    if parts.len() >= limit {
+                        break;
+                    }
+                    // Text before the match.
                     parts.push(JSValue::str_slice_from_shared(
                         &base,
-                        base_offset + start..base_offset + end,
+                        base_offset + last_end..base_offset + match_start,
+                    ));
+                    if parts.len() >= limit {
+                        done = true;
+                        break;
+                    }
+                    // Capture groups (1..n).
+                    for capture in captures.iter().skip(1) {
+                        if parts.len() >= limit {
+                            done = true;
+                            break;
+                        }
+                        match capture {
+                            Some((s, e)) => parts.push(JSValue::str_slice_from_shared(
+                                &base,
+                                base_offset + *s..base_offset + *e,
+                            )),
+                            None => parts.push(JSValue::undefined()),
+                        }
+                    }
+                    last_end = match_end;
+                    search_start = if match_end == match_start {
+                        // Zero-width match: advance by one char for next search.
+                        if match_end >= input.len() {
+                            done = true;
+                            match_end
+                        } else {
+                            let mut next = match_end + 1;
+                            while next < input.len() && !input.is_char_boundary(next) {
+                                next += 1;
+                            }
+                            next
+                        }
+                    } else {
+                        match_end
+                    };
+                    if search_start > input.len() {
+                        break;
+                    }
+                }
+                if !done && parts.len() < limit {
+                    parts.push(JSValue::str_slice_from_shared(
+                        &base,
+                        base_offset + last_end..base_offset + input.len(),
                     ));
                 }
             }
@@ -678,6 +798,10 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
     prototype.set(
         "replace".to_string(),
         JSValue::from_native_function(string_replace),
+    );
+    prototype.set(
+        "replaceAll".to_string(),
+        JSValue::from_native_function(string_replace_all),
     );
     prototype.set(
         "concat".to_string(),

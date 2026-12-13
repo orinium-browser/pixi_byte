@@ -399,27 +399,6 @@ impl CompiledRegex {
                 .collect(),
         }
     }
-
-    pub(crate) fn split(&self, input: &str) -> Vec<ByteSpan> {
-        let offset = input.as_ptr() as usize;
-        match self {
-            Self::Native(regex) => regex
-                .split(input)
-                .map(|part| {
-                    let start = part.as_ptr() as usize - offset;
-                    (start, start + part.len())
-                })
-                .collect(),
-            Self::Fancy(regex) => regex
-                .split(input)
-                .filter_map(Result::ok)
-                .map(|part| {
-                    let start = part.as_ptr() as usize - offset;
-                    (start, start + part.len())
-                })
-                .collect(),
-        }
-    }
 }
 
 /// Replaces `\x{D…}` surrogate escapes (which are not Unicode scalar values)

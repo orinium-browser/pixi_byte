@@ -3413,8 +3413,8 @@ impl VM {
         if JsValueKind::String == value.kind() {
             // 文字ごとに JSValue をボックス化する代わりに、入力文字列を共有する
             // StrSlice の配列を作る（文字列本体のコピーも char ごとのボックス化も発生しない）
-            let (base, base_offset) = value.as_shared_string().unwrap();
-            let string = &base[base_offset..];
+            let (base, base_offset, base_len) = value.as_shared_string().unwrap();
+            let string = &base[base_offset..base_offset + base_len];
             let ranges: Vec<_> = string
                 .char_indices()
                 .map(|(index, c)| base_offset + index..base_offset + index + c.len_utf8())

@@ -601,18 +601,19 @@ impl JSValue {
     ///
     /// `Str` は base 全体（オフセット 0、文字列本体のコピー 1 回）、`StrSlice` は
     /// その背後の base をそのまま共有（コピー 0 回）。文字列でなければ `None`。
-    pub(crate) fn as_shared_string(&self) -> Option<(Rc<str>, usize)> {
+    pub(crate) fn as_shared_string(&self) -> Option<(Rc<str>, usize, usize)> {
         // インライン短文字列はベースを持たないため、必要になった時点で
         // 1 回だけコピーして Rc<str> にする（ボックス化は発生しない）。
         if is_inline_str_bits(self.0) {
-            return Some((Rc::from(inline_str_as_str(self)), 0));
+            let s = inline_str_as_str(self);
+            return Some((Rc::from(s), 0, s.len()));
         }
         if !is_boxed_bits(self.0) {
             return None;
         }
         match &self.boxed().payload {
-            BoxedPayload::Str(s) => Some((Rc::from(s.as_ref()), 0)),
-            BoxedPayload::StrSlice { base, offset, .. } => Some((Rc::clone(base), *offset)),
+            BoxedPayload::Str(s) => Some((Rc::from(s.as_ref()), 0, s.len())),
+            BoxedPayload::StrSlice { base, offset, len } => Some((Rc::clone(base), *offset, *len)),
             _ => None,
         }
     }
