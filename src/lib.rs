@@ -1,4 +1,14 @@
 mod async_lowering;
+
+/// Exposed for the mirror-wide lowering check tests.
+#[doc(hidden)]
+pub use async_lowering::lower_async_await as lower_async_for_test;
+#[doc(hidden)]
+pub use async_lowering::lower_async_unchecked as lower_async_unchecked_for_test;
+#[doc(hidden)]
+pub use async_lowering::statement_spans as statement_spans_for_test;
+#[doc(hidden)]
+pub use async_lowering::{lowering_guard_count, reset_lowering_guard_count};
 pub mod builtins;
 pub mod census;
 pub mod compiler;

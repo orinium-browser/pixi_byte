@@ -23,7 +23,7 @@ fn nullish_coalescing_assignment_is_a_token_together() {
         .eval(
             r#"
                 const cache = { value: null };
-                cache.value ??= (async () => 42)();
+                cache.value ??= (() => 42)();
                 String(cache.value);
             "#,
         )

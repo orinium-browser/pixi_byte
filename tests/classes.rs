@@ -180,30 +180,32 @@ fn super_method_calls_use_the_derived_instance_as_receiver() {
 
 fn async_method_and_await_are_accepted_in_synchronous_mode() {
     let mut engine = JSEngine::new();
-    let result = engine
+    engine
         .eval(
             r#"
+                let out;
                 class Reader {
                     async read(value) { return await value; }
                 }
-                new Reader().read(4);
+                new Reader().read(4).then(function (v) { out = v; });
             "#,
         )
         .unwrap();
-    assert_eq!(result, JSValue::from_number(4.0));
+    engine.run_jobs().unwrap();
+    assert_eq!(engine.eval("out").unwrap(), JSValue::from_number(4.0));
 }
 
-fn async_function_expression_is_accepted_in_synchronous_mode() {
+fn async_function_expression_returns_a_promise() {
     let mut engine = JSEngine::new();
     let result = engine
         .eval(
             r#"
                 const read = async function(value) { return await value; };
-                read(4);
+                read(4) instanceof Promise;
             "#,
         )
         .unwrap();
-    assert_eq!(result, JSValue::from_number(4.0));
+    assert_eq!(result, JSValue::from_bool(true));
 }
 
 fn generator_method_collects_yielded_values() {
@@ -403,19 +405,24 @@ fn derived_class_instance_fields_run_after_super_constructor() {
 
 fn object_async_method_shorthand_parses_as_a_method() {
     let mut engine = JSEngine::new();
-    let result = engine
+    engine
         .eval(
             r#"
+                let out;
                 const o = {
                     async double(x) { return x * 2; },
                     after: true,
                 };
-                o.double(21) + ":" + o.after;
+                o.double(21).then(function (v) { out = v + ":" + o.after; });
             "#,
         )
         .unwrap();
+    engine.run_jobs().unwrap();
 
-    assert_eq!(result, JSValue::from_string("42:true".to_string()));
+    assert_eq!(
+        engine.eval("out").unwrap(),
+        JSValue::from_string("42:true".to_string())
+    );
 }
 
 fn private_class_fields_and_methods_are_accessible_via_their_names() {
@@ -458,7 +465,7 @@ fn suite_class_syntax_2() {
 fn suite_class_syntax_3() {
     super_method_calls_use_the_derived_instance_as_receiver();
     async_method_and_await_are_accepted_in_synchronous_mode();
-    async_function_expression_is_accepted_in_synchronous_mode();
+    async_function_expression_returns_a_promise();
     generator_method_collects_yielded_values();
 }
 

@@ -178,40 +178,45 @@ fn promise_all_preserves_input_order() {
 
 fn await_unwraps_fulfilled_promises_and_synchronous_lazy_results() {
     let mut engine = JSEngine::new();
-    let result = engine
+    engine
         .eval(
             r#"
+            let out = 0;
             async function read() {
                 const lazy = { sync() { return 4; } };
                 return (await Promise.resolve(3)) + (await lazy);
             }
-            read();
+            read().then(value => { out = value; });
             "#,
         )
         .unwrap();
-    assert_eq!(result, JSValue::from_number(7.0));
+    engine.run_jobs().unwrap();
+    assert_eq!(engine.eval("out").unwrap(), JSValue::from_number(7.0));
 }
 
 fn await_drains_pending_promise_reactions() {
     let mut engine = JSEngine::new();
-    let result = engine
+    engine
         .eval(
             r#"
+            let out = 0;
             async function read() {
                 return await Promise.resolve(3).then(value => value + 1);
             }
-            read();
+            read().then(value => { out = value; });
             "#,
         )
         .unwrap();
-    assert_eq!(result, JSValue::from_number(4.0));
+    engine.run_jobs().unwrap();
+    assert_eq!(engine.eval("out").unwrap(), JSValue::from_number(4.0));
 }
 
 fn await_stringifies_synchronous_lazy_result_css() {
     let mut engine = JSEngine::new();
-    let result = engine
+    engine
         .eval(
             r#"
+            let out = "";
             async function compile() {
                 const result = {};
                 const lazy = {
@@ -221,11 +226,15 @@ fn await_stringifies_synchronous_lazy_result_css() {
                 const { css } = await lazy;
                 return css;
             }
-            compile();
+            compile().then(value => { out = value; });
             "#,
         )
         .unwrap();
-    assert_eq!(result, JSValue::from_string("body{color:red}".to_string()));
+    engine.run_jobs().unwrap();
+    assert_eq!(
+        engine.eval("out").unwrap(),
+        JSValue::from_string("body{color:red}".to_string())
+    );
 }
 
 fn eager_generator_evaluates_every_webpack_style_chunk_request() {

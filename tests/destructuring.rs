@@ -101,15 +101,17 @@ fn arrow_parameters_support_binding_patterns() {
 
 fn async_arrow_supports_binding_patterns_in_synchronous_mode() {
     let mut engine = JSEngine::new();
-    let result = engine
+    engine
         .eval(
             r#"
+                let out;
                 const add = async ([left, right]) => await left + right;
-                add([2, 3]);
+                add([2, 3]).then(function (v) { out = v; });
             "#,
         )
         .unwrap();
-    assert_eq!(result, JSValue::from_number(5.0));
+    engine.run_jobs().unwrap();
+    assert_eq!(engine.eval("out").unwrap(), JSValue::from_number(5.0));
 }
 
 fn object_binding_patterns_support_rest() {
