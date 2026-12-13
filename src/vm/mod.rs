@@ -1085,6 +1085,24 @@ impl VM {
                     });
                 }
             }
+            Opcode::Pos => {
+                let value = self.pop()?;
+                if value.is_number() {
+                    self.stack.push(value);
+                } else if value.kind() == JsValueKind::BigInt {
+                    return Err(JSError::TypeError(
+                        "Cannot convert a BigInt value to a number".to_string(),
+                    ));
+                } else {
+                    let primitive = self.to_primitive(value, PrimitiveHint::Number)?;
+                    if primitive.kind() == JsValueKind::BigInt {
+                        return Err(JSError::TypeError(
+                            "Cannot convert a BigInt value to a number".to_string(),
+                        ));
+                    }
+                    self.stack.push(JSValue::from_number(primitive.to_number()));
+                }
+            }
             Opcode::Not => {
                 let value = self.pop()?;
                 // 数値の高速経路: 0 と NaN のみ偽。

@@ -41,7 +41,11 @@ pub enum Opcode {
     Power,
 
     // 単項演算
-    Neg,    // 符号反転
+    Neg, // 符号反転
+    /// Unary `+`: ToNumber(ToPrimitive(value, number)). Distinct from a
+    /// no-op: `+date` must yield its time value and `+obj` must call
+    /// `valueOf`, not return the object unchanged.
+    Pos,
     Not,    // 論理否定
     BitNot, // ビット否定
     Increment,
@@ -1398,7 +1402,7 @@ impl Compiler {
                 self.compile_expression(*arg)?;
 
                 let opcode = match op {
-                    UnaryOp::Plus => return Ok(()), // +x は x と同じ
+                    UnaryOp::Plus => Opcode::Pos,
                     UnaryOp::Minus => Opcode::Neg,
                     UnaryOp::Not => Opcode::Not,
                     UnaryOp::BitNot => Opcode::BitNot,

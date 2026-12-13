@@ -1174,3 +1174,18 @@ fn date_prototype_constructor_is_date() {
     );
     assert_eq!(engine.eval("let B=Symbol.for('constructDateFrom'); function x(e,t){return typeof e=='function'?e(t):e&&typeof e=='object'&&B in e?e[B](t):e instanceof Date?new e.constructor(t):new Date(t)} x(new Date('2026-11-29T09:07:03.118553Z'), 1795943223118).getTime()").unwrap(), JSValue::from_number(1795943223118.0));
 }
+
+#[test]
+fn unary_plus_coerces_to_number() {
+    let mut engine = JSEngine::new();
+    assert_eq!(
+        engine.eval("+new Date(1234)").unwrap(),
+        JSValue::from_number(1234.0)
+    );
+    assert_eq!(
+        engine.eval("+({valueOf(){return 42}})").unwrap(),
+        JSValue::from_number(42.0)
+    );
+    assert_eq!(engine.eval("+'12'").unwrap(), JSValue::from_number(12.0));
+    assert_eq!(engine.eval("+true").unwrap(), JSValue::from_number(1.0));
+}
