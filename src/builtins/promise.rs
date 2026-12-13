@@ -601,6 +601,17 @@ fn promise_receiver(value: Option<&JSValue>) -> JSResult<Rc<RefCell<JSObject>>> 
 }
 
 fn resolve_promise(vm: &mut VM, promise: &Rc<RefCell<JSObject>>, value: JSValue) {
+    // A value with a callable `sync` is a lazy value (host CSS objects):
+    // resolving it must substitute the synchronized result, the same way
+    // `await` does. Without this, `Promise.resolve(lazy).then(...)` hands
+    // back the lazy object itself and `.css` stays undefined.
+    if let Some(other) = value.as_object()
+        && !other.borrow().has_own_property(STATE)
+        && is_callable(&other.borrow().get("sync"))
+        && let Ok(sync_value) = await_value(vm, vec![JSValue::undefined(), value.clone()]) {
+            settle_promise(vm, promise, false, sync_value);
+            return;
+        }
     if let Some(other) = value.as_object()
         && other.borrow().has_own_property(STATE)
     {
