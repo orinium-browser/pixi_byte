@@ -15,6 +15,11 @@ pub struct Program {
 pub enum Statement {
     Empty,
     Block(Vec<Statement>),
+    /// A single `let`/`const` statement that declares several names, e.g.
+    /// `let a = 1, [b] = pair;`. The parser needs a container for the expanded
+    /// declarators, but the statement declares in the *enclosing* scope, so the
+    /// compiler must not open a block environment for it.
+    DeclarationList(Vec<Statement>),
     Labeled {
         label: String,
         body: Box<Statement>,
@@ -1266,7 +1271,7 @@ impl Parser {
         if statements.len() == 1 {
             Ok(statements.pop().expect("declaration statement must exist"))
         } else {
-            Ok(Statement::Block(statements))
+            Ok(Statement::DeclarationList(statements))
         }
     }
 

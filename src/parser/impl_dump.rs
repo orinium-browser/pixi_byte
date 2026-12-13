@@ -22,7 +22,7 @@ impl Statement {
 
         match self {
             Statement::Empty => println!("{prefix}{branch}Empty"),
-            Statement::Block(body) => {
+            Statement::Block(body) | Statement::DeclarationList(body) => {
                 println!("{prefix}{branch}Block");
                 for (index, statement) in body.iter().enumerate() {
                     statement.dump_impl(next_prefix.clone(), index + 1 == body.len());

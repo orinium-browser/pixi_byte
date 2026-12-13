@@ -18,9 +18,9 @@ static NEXT_BYTECODE_ID: AtomicU64 = AtomicU64::new(1);
 #[derive(Debug, Clone, PartialEq)]
 pub enum Opcode {
     // スタック操作
-    LoadConst(usize),          // 定数をスタックにロード
-    LoadVar(NameId),           // 変数をスタックにロード
-    StoreVar(NameId),          // スタックトップを変数に格納
+    LoadConst(usize), // 定数をスタックにロード
+    LoadVar(NameId),  // 変数をスタックにロード
+    StoreVar(NameId), // スタックトップを変数に格納
     /// Assignment that found no binding: strict mode throws a `ReferenceError`
     /// where sloppy mode creates a global property.
     StoreVarStrict(NameId),
@@ -366,10 +366,10 @@ pub struct Compiler {
     /// [`with_intern`]: Self::with_intern
     intern: Rc<RefCell<InternTable>>,
     loops: Vec<LoopContext>,
-    break_scopes: Vec<Vec<usize>>,
+    break_scopes: Vec<BreakScope>,
     labels: Vec<LabelContext>,
     pending_loop_label: Option<String>,
-    lexical_loop_depth: usize,
+    lexical_scope_depth: usize,
     next_temporary: usize,
     super_binding: Option<String>,
     generator_output: Option<String>,
@@ -389,6 +389,16 @@ pub struct Compiler {
 
 struct LoopContext {
     continue_jumps: Vec<usize>,
+    /// Lexical scope depth inside the loop body. `break`/`continue` unwind the
+    /// block scopes nested in the body down to this depth; the loop's own
+    /// scope is left to the loop's cleanup code.
+    cleanup_depth: usize,
+}
+
+/// A `break` target (loop or `switch`) and the scope depth to unwind to.
+struct BreakScope {
+    cleanup_depth: usize,
+    jumps: Vec<usize>,
 }
 
 struct LabelContext {
@@ -414,7 +424,7 @@ impl Compiler {
             break_scopes: Vec::new(),
             labels: Vec::new(),
             pending_loop_label: None,
-            lexical_loop_depth: 0,
+            lexical_scope_depth: 0,
             next_temporary: 0,
             super_binding: None,
             generator_output: None,
@@ -440,7 +450,7 @@ impl Compiler {
             break_scopes: Vec::new(),
             labels: Vec::new(),
             pending_loop_label: None,
-            lexical_loop_depth: 0,
+            lexical_scope_depth: 0,
             next_temporary: 0,
             super_binding: None,
             generator_output: None,
@@ -468,7 +478,7 @@ impl Compiler {
             break_scopes: Vec::new(),
             labels: Vec::new(),
             pending_loop_label: None,
-            lexical_loop_depth: 0,
+            lexical_scope_depth: 0,
             next_temporary: 0,
             super_binding,
             generator_output: None,
@@ -589,8 +599,19 @@ impl Compiler {
                     self.chunk.emit(Opcode::LoadConst(undefined));
                 }
             }
+            Statement::DeclarationList(statements) => {
+                // Declarators of one `let`/`const` statement: they belong to the
+                // enclosing scope, which is why this is not a `Block`.
+                let len = statements.len();
+                for (index, statement) in statements.into_iter().enumerate() {
+                    self.compile_statement(statement, is_last && index + 1 == len)?;
+                }
+            }
             Statement::Block(body) => {
-                self.compile_statements(body, is_last)?;
+                // A block that declares `let`/`const` gets its own environment:
+                // otherwise those bindings land in the function scope and can
+                // overwrite a parameter or an outer local of the same name.
+                self.compile_block(body, is_last)?;
             }
             Statement::Labeled { label, body } => {
                 let is_iteration = matches!(
@@ -606,7 +627,7 @@ impl Compiler {
                     is_iteration,
                     break_jumps: Vec::new(),
                     continue_jumps: Vec::new(),
-                    cleanup_depth: self.lexical_loop_depth,
+                    cleanup_depth: self.lexical_scope_depth,
                 });
                 if is_iteration {
                     self.pending_loop_label = Some(label);
@@ -682,6 +703,8 @@ impl Compiler {
                     let idx = self.chunk.add_constant(JSValue::undefined());
                     self.chunk.emit(Opcode::LoadConst(idx));
                 }
+                // Leave every block scope opened inside the function body.
+                self.emit_scope_cleanup(0);
                 self.chunk.emit(Opcode::Return);
             }
             Statement::FunctionDeclaration {
@@ -702,14 +725,14 @@ impl Compiler {
                 self.compile_expression(test)?;
                 let branch = self.chunk.code.len();
                 self.chunk.emit(Opcode::JumpIfFalse(usize::MAX));
-                self.compile_statements(consequent, is_last && alternate.is_none())?;
+                self.compile_block(consequent, is_last && alternate.is_none())?;
 
                 if let Some(alternate) = alternate {
                     let end_jump = self.chunk.code.len();
                     self.chunk.emit(Opcode::Jump(usize::MAX));
                     let alternate_start = self.chunk.code.len();
                     self.patch_jump(branch, alternate_start);
-                    self.compile_statements(alternate, is_last)?;
+                    self.compile_block(alternate, is_last)?;
                     let end = self.chunk.code.len();
                     self.patch_jump(end_jump, end);
                 } else {
@@ -725,9 +748,13 @@ impl Compiler {
                 self.chunk.emit(Opcode::JumpIfFalse(usize::MAX));
                 self.loops.push(LoopContext {
                     continue_jumps: Vec::new(),
+                    cleanup_depth: self.lexical_scope_depth,
                 });
-                self.break_scopes.push(Vec::new());
-                self.compile_statements(body, false)?;
+                self.break_scopes.push(BreakScope {
+                    cleanup_depth: self.lexical_scope_depth,
+                    jumps: Vec::new(),
+                });
+                self.compile_block(body, false)?;
                 let continue_jumps = {
                     let loop_context = self.loops.last_mut().expect("loop context must exist");
                     std::mem::take(&mut loop_context.continue_jumps)
@@ -741,7 +768,12 @@ impl Compiler {
                 let exit_target = self.chunk.code.len();
                 self.patch_jump(exit_jump, exit_target);
                 self.loops.pop().expect("loop context must exist");
-                for break_jump in self.break_scopes.pop().expect("break scope must exist") {
+                for break_jump in self
+                    .break_scopes
+                    .pop()
+                    .expect("break scope must exist")
+                    .jumps
+                {
                     self.patch_jump(break_jump, exit_target);
                 }
                 self.patch_labeled_breaks(loop_label.as_deref(), exit_target)?;
@@ -755,9 +787,13 @@ impl Compiler {
                 let loop_start = self.chunk.code.len();
                 self.loops.push(LoopContext {
                     continue_jumps: Vec::new(),
+                    cleanup_depth: self.lexical_scope_depth,
                 });
-                self.break_scopes.push(Vec::new());
-                self.compile_statements(body, false)?;
+                self.break_scopes.push(BreakScope {
+                    cleanup_depth: self.lexical_scope_depth,
+                    jumps: Vec::new(),
+                });
+                self.compile_block(body, false)?;
 
                 let condition_start = self.chunk.code.len();
                 let continue_jumps = {
@@ -776,7 +812,12 @@ impl Compiler {
                 let exit_target = self.chunk.code.len();
                 self.patch_jump(exit_jump, exit_target);
                 self.loops.pop().expect("loop context must exist");
-                for break_jump in self.break_scopes.pop().expect("break scope must exist") {
+                for break_jump in self
+                    .break_scopes
+                    .pop()
+                    .expect("break scope must exist")
+                    .jumps
+                {
                     self.patch_jump(break_jump, exit_target);
                 }
                 self.patch_labeled_breaks(loop_label.as_deref(), exit_target)?;
@@ -799,7 +840,7 @@ impl Compiler {
                 self.mark_labeled_loop_scope(loop_label.as_deref(), !lexical_bindings.is_empty())?;
                 if !lexical_bindings.is_empty() {
                     self.chunk.emit(Opcode::EnterScope);
-                    self.lexical_loop_depth += 1;
+                    self.lexical_scope_depth += 1;
                 }
                 if let Some(init) = init {
                     self.compile_statement(*init, false)?;
@@ -815,11 +856,15 @@ impl Compiler {
                 self.chunk.emit(Opcode::JumpIfFalse(usize::MAX));
                 self.loops.push(LoopContext {
                     continue_jumps: Vec::new(),
+                    cleanup_depth: self.lexical_scope_depth,
                 });
-                self.break_scopes.push(Vec::new());
-                self.compile_statements(body, false)?;
+                self.break_scopes.push(BreakScope {
+                    cleanup_depth: self.lexical_scope_depth,
+                    jumps: Vec::new(),
+                });
+                self.compile_block(body, false)?;
                 if !lexical_bindings.is_empty() {
-                    self.lexical_loop_depth -= 1;
+                    self.lexical_scope_depth -= 1;
                 }
 
                 let update_start = self.chunk.code.len();
@@ -850,7 +895,12 @@ impl Compiler {
                 }
                 self.patch_jump(exit_jump, exit_cleanup);
                 self.loops.pop().expect("loop context must exist");
-                for break_jump in self.break_scopes.pop().expect("break scope must exist") {
+                for break_jump in self
+                    .break_scopes
+                    .pop()
+                    .expect("break scope must exist")
+                    .jumps
+                {
                     self.patch_jump(break_jump, exit_cleanup);
                 }
                 self.patch_labeled_breaks(loop_label.as_deref(), exit_cleanup)?;
@@ -902,19 +952,21 @@ impl Compiler {
                 self.chunk.emit(Opcode::GetProperty);
                 if lexical_binding {
                     self.chunk.emit(Opcode::EnterScope);
+                    self.lexical_scope_depth += 1;
                 }
                 self.store_binding_pattern(&binding, lexical_binding)?;
 
                 self.loops.push(LoopContext {
                     continue_jumps: Vec::new(),
+                    cleanup_depth: self.lexical_scope_depth,
                 });
-                self.break_scopes.push(Vec::new());
+                self.break_scopes.push(BreakScope {
+                    cleanup_depth: self.lexical_scope_depth,
+                    jumps: Vec::new(),
+                });
+                self.compile_block(body, false)?;
                 if lexical_binding {
-                    self.lexical_loop_depth += 1;
-                }
-                self.compile_statements(body, false)?;
-                if lexical_binding {
-                    self.lexical_loop_depth -= 1;
+                    self.lexical_scope_depth -= 1;
                 }
 
                 let update_start = self.chunk.code.len();
@@ -945,7 +997,12 @@ impl Compiler {
                 let exit_target = self.chunk.code.len();
                 self.patch_jump(exit_jump, exit_target);
                 self.loops.pop().expect("loop context must exist");
-                for break_jump in self.break_scopes.pop().expect("break scope must exist") {
+                for break_jump in self
+                    .break_scopes
+                    .pop()
+                    .expect("break scope must exist")
+                    .jumps
+                {
                     self.patch_jump(break_jump, break_cleanup);
                 }
                 self.patch_labeled_breaks(loop_label.as_deref(), break_cleanup)?;
@@ -987,19 +1044,21 @@ impl Compiler {
                 });
                 if lexical_binding {
                     self.chunk.emit(Opcode::EnterScope);
+                    self.lexical_scope_depth += 1;
                 }
                 self.store_binding_pattern(&binding, lexical_binding)?;
 
                 self.loops.push(LoopContext {
                     continue_jumps: Vec::new(),
+                    cleanup_depth: self.lexical_scope_depth,
                 });
-                self.break_scopes.push(Vec::new());
+                self.break_scopes.push(BreakScope {
+                    cleanup_depth: self.lexical_scope_depth,
+                    jumps: Vec::new(),
+                });
+                self.compile_block(body, false)?;
                 if lexical_binding {
-                    self.lexical_loop_depth += 1;
-                }
-                self.compile_statements(body, false)?;
-                if lexical_binding {
-                    self.lexical_loop_depth -= 1;
+                    self.lexical_scope_depth -= 1;
                 }
 
                 let update_start = self.chunk.code.len();
@@ -1023,7 +1082,12 @@ impl Compiler {
                 let exit_target = self.chunk.code.len();
                 self.patch_jump(exit_jump, exit_target);
                 self.loops.pop().expect("loop context must exist");
-                for break_jump in self.break_scopes.pop().expect("break scope must exist") {
+                for break_jump in self
+                    .break_scopes
+                    .pop()
+                    .expect("break scope must exist")
+                    .jumps
+                {
                     self.patch_jump(break_jump, break_cleanup);
                 }
                 self.patch_labeled_breaks(loop_label.as_deref(), break_cleanup)?;
@@ -1045,6 +1109,9 @@ impl Compiler {
             }
             Statement::Throw(expression) => {
                 self.compile_expression(expression)?;
+                // A handler restores the environment saved by `PushTry`, but a
+                // `throw` with no handler in this frame must not leak scopes.
+                self.emit_scope_cleanup(0);
                 self.chunk.emit(Opcode::Throw);
             }
             Statement::Try {
@@ -1057,7 +1124,7 @@ impl Compiler {
                     catch_target: None,
                     finally_target: None,
                 });
-                self.compile_statements(block, false)?;
+                self.compile_block(block, false)?;
                 self.chunk.emit(Opcode::PopTry);
                 let try_exit = self.chunk.code.len();
                 self.chunk.emit(Opcode::Jump(usize::MAX));
@@ -1083,7 +1150,7 @@ impl Compiler {
                     } else {
                         self.chunk.emit(Opcode::Pop);
                     }
-                    self.compile_statements(body, false)?;
+                    self.compile_block(body, false)?;
                     self.chunk.emit(Opcode::ExitScope);
                     if finalizer.is_some() {
                         self.chunk.emit(Opcode::PopTry);
@@ -1096,7 +1163,7 @@ impl Compiler {
                     let normal_finally = self.chunk.code.len();
                     self.chunk.emit(Opcode::BeginFinally);
                     let finally_start = self.chunk.code.len();
-                    self.compile_statements(finalizer, false)?;
+                    self.compile_block(finalizer, false)?;
                     self.chunk.emit(Opcode::EndFinally);
 
                     self.patch_jump(try_exit, normal_finally);
@@ -1134,6 +1201,15 @@ impl Compiler {
                 let name = self.intern_name(&temporary)?;
                 self.chunk.emit(Opcode::DefineVar(name));
 
+                // All cases share one block scope, so a `let` declared in one
+                // case is visible in the others. The scope must be entered
+                // before the case tests, whose jumps land past this point.
+                let scoped = self.enter_block_scope(
+                    &cases
+                        .iter()
+                        .flat_map(|(_, body)| body.iter().cloned())
+                        .collect::<Vec<_>>(),
+                )?;
                 let mut case_jumps = Vec::new();
                 for (case_index, (test, _)) in cases.iter().enumerate() {
                     let Some(test) = test else {
@@ -1150,7 +1226,10 @@ impl Compiler {
                 let default_jump = self.chunk.code.len();
                 self.chunk.emit(Opcode::Jump(usize::MAX));
 
-                self.break_scopes.push(Vec::new());
+                self.break_scopes.push(BreakScope {
+                    cleanup_depth: self.lexical_scope_depth,
+                    jumps: Vec::new(),
+                });
                 let mut case_starts = Vec::with_capacity(cases.len());
                 let mut default_index = None;
                 for (case_index, (test, body)) in cases.into_iter().enumerate() {
@@ -1158,6 +1237,7 @@ impl Compiler {
                     if test.is_none() {
                         default_index = Some(case_index);
                     }
+                    // Cases share the switch's scope: no per-case environment.
                     self.compile_statements(body, false)?;
                 }
                 let end = self.chunk.code.len();
@@ -1168,9 +1248,15 @@ impl Compiler {
                     default_jump,
                     default_index.map(|index| case_starts[index]).unwrap_or(end),
                 );
-                for break_jump in self.break_scopes.pop().expect("break scope must exist") {
+                for break_jump in self
+                    .break_scopes
+                    .pop()
+                    .expect("break scope must exist")
+                    .jumps
+                {
                     self.patch_jump(break_jump, end);
                 }
+                self.exit_block_scope(scoped);
                 if is_last {
                     let undefined = self.chunk.add_constant(JSValue::undefined());
                     self.chunk.emit(Opcode::LoadConst(undefined));
@@ -1200,14 +1286,17 @@ impl Compiler {
                         .expect("validated break label must exist");
                     context.break_jumps.push(jump);
                 } else {
-                    let jump = self.chunk.code.len();
-                    self.chunk.emit(Opcode::Jump(usize::MAX));
                     let Some(break_scope) = self.break_scopes.last_mut() else {
                         return Err(JSError::InternalError(
                             "break used outside of a loop or switch".to_string(),
                         ));
                     };
-                    break_scope.push(jump);
+                    let cleanup_depth = break_scope.cleanup_depth;
+                    self.emit_scope_cleanup(cleanup_depth);
+                    let jump = self.chunk.code.len();
+                    self.chunk.emit(Opcode::Jump(usize::MAX));
+                    let break_scope = self.break_scopes.last_mut().expect("checked above");
+                    break_scope.jumps.push(jump);
                 }
             }
             Statement::Continue(label) => {
@@ -1239,15 +1328,16 @@ impl Compiler {
                         .expect("validated continue label must exist");
                     context.continue_jumps.push(jump);
                 } else {
-                    let jump = self.chunk.code.len();
-                    self.chunk.emit(Opcode::Jump(usize::MAX));
                     let Some(loop_context) = self.loops.last_mut() else {
                         return Err(JSError::InternalError(
                             "continue used outside of a loop".to_string(),
                         ));
                     };
+                    let cleanup_depth = loop_context.cleanup_depth;
+                    self.emit_scope_cleanup(cleanup_depth);
                     let jump = self.chunk.code.len();
                     self.chunk.emit(Opcode::Jump(usize::MAX));
+                    let loop_context = self.loops.last_mut().expect("checked above");
                     loop_context.continue_jumps.push(jump);
                 }
             }
@@ -1441,6 +1531,13 @@ impl Compiler {
 
     /// Compiles a block-shaped statement list (`if`/loop/`try`/`catch` bodies)
     /// in its own environment when it declares `let`/`const` bindings.
+    fn compile_block(&mut self, statements: Vec<Statement>, keep_last: bool) -> JSResult<()> {
+        let scoped = self.enter_block_scope(&statements)?;
+        self.compile_statements(statements, keep_last)?;
+        self.exit_block_scope(scoped);
+        Ok(())
+    }
+
     fn compile_statements(&mut self, statements: Vec<Statement>, keep_last: bool) -> JSResult<()> {
         let len = statements.len();
         for (index, statement) in statements.into_iter().enumerate() {
@@ -1522,13 +1619,31 @@ impl Compiler {
             )));
         };
         if lexical {
-            context.cleanup_depth = self.lexical_loop_depth + 1;
+            context.cleanup_depth = self.lexical_scope_depth + 1;
         }
         Ok(())
     }
 
+    /// Opens a block environment when `statements` declares its own `let`/`const`
+    /// bindings, and reports whether one was opened.
+    fn enter_block_scope(&mut self, statements: &[Statement]) -> JSResult<bool> {
+        if block_lexical_binding_names(statements).is_empty() {
+            return Ok(false);
+        }
+        self.chunk.emit(Opcode::EnterScope);
+        self.lexical_scope_depth += 1;
+        Ok(true)
+    }
+
+    fn exit_block_scope(&mut self, scoped: bool) {
+        if scoped {
+            self.lexical_scope_depth -= 1;
+            self.chunk.emit(Opcode::ExitScope);
+        }
+    }
+
     fn emit_scope_cleanup(&mut self, target_depth: usize) {
-        for _ in target_depth..self.lexical_loop_depth {
+        for _ in target_depth..self.lexical_scope_depth {
             self.chunk.emit(Opcode::ExitScope);
         }
     }
@@ -2693,6 +2808,33 @@ impl Compiler {
     }
 }
 
+/// Names declared with `let`/`const` directly in a block's own statement list.
+///
+/// Nested blocks and nested functions are skipped: they open their own scope.
+fn block_lexical_binding_names(statements: &[Statement]) -> Vec<String> {
+    let mut names = Vec::new();
+    for statement in statements {
+        match statement {
+            Statement::VariableDeclaration {
+                kind: VarKind::Let | VarKind::Const,
+                declarations,
+            } => names.extend(declarations.iter().map(|(name, _)| name.clone())),
+            Statement::PatternDeclaration {
+                kind: VarKind::Let | VarKind::Const,
+                binding,
+                ..
+            } => binding_pattern_names(binding, &mut names),
+            // `let a, b = 1;` arrives as one declaration list; its declarators
+            // are lexical bindings of this block like any other.
+            Statement::DeclarationList(statements) => {
+                names.extend(block_lexical_binding_names(statements));
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
 fn loop_lexical_binding_names(statement: &Statement) -> Vec<String> {
     match statement {
         Statement::VariableDeclaration {
@@ -2724,6 +2866,7 @@ fn collect_var_declarations(statements: &[Statement], names: &mut Vec<String>) {
                 ..
             } => binding_pattern_names(binding, names),
             Statement::Block(body)
+            | Statement::DeclarationList(body)
             | Statement::While { body, .. }
             | Statement::DoWhile { body, .. } => collect_var_declarations(body, names),
             Statement::With { body, .. } => {
@@ -2820,6 +2963,11 @@ fn export_declaration_names(statement: &Statement, names: &mut Vec<String>) {
         }
         Statement::PatternDeclaration { binding, .. } => binding_pattern_names(binding, names),
         Statement::FunctionDeclaration { name, .. } => names.push(name.clone()),
+        Statement::DeclarationList(body) => {
+            for statement in body {
+                export_declaration_names(statement, names);
+            }
+        }
         Statement::ExportNamedDeclaration {
             declaration: Some(declaration),
             ..
@@ -2959,7 +3107,6 @@ fn jsvalue_hash(value: &JSValue) -> u64 {
     hasher.finish()
 }
 
-/// 関数本体（ネスト含む）に `arguments` 識別子への参照が含まれるかを判定します。
 /// True when the directive prologue of `body` contains `"use strict"`.
 ///
 /// Only string-literal expression statements at the start of the body are
@@ -2978,6 +3125,7 @@ fn starts_strict(body: &[Statement]) -> bool {
     false
 }
 
+/// 関数本体（ネスト含む）に `arguments` 識別子への参照が含まれるかを判定します。
 fn statements_reference_arguments(statements: &[Statement]) -> bool {
     statements.iter().any(statement_references_arguments)
 }
@@ -2985,7 +3133,9 @@ fn statements_reference_arguments(statements: &[Statement]) -> bool {
 fn statement_references_arguments(statement: &Statement) -> bool {
     match statement {
         Statement::Empty => false,
-        Statement::Block(body) => statements_reference_arguments(body),
+        Statement::Block(body) | Statement::DeclarationList(body) => {
+            statements_reference_arguments(body)
+        }
         Statement::Labeled { body, .. } => statement_references_arguments(body),
         Statement::Expression(expr) => {
             expression_references_arguments_slice(std::slice::from_ref(expr))
