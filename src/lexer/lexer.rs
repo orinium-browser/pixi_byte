@@ -20,6 +20,10 @@ pub struct Lexer {
     column: usize,
     /// 直前の有意なトークン。正規表現リテラルと除算の判別に使う。
     previous: Option<TokenKind>,
+    /// `(` の入れ子ごとに「この `(` が if/while/for/catch/with の条件か」を記録する。
+    /// 条件を閉じる `)` の直後は文が来るため、`/` を正規表現リテラルとして扱う。
+    condition_parens: Vec<bool>,
+    last_was_condition_close: bool,
 }
 
 impl Lexer {
@@ -32,6 +36,8 @@ impl Lexer {
             line: 1,
             column: 1,
             previous: None,
+            condition_parens: Vec::new(),
+            last_was_condition_close: false,
         }
     }
 
@@ -54,7 +60,12 @@ impl Iterator for Lexer {
         } else {
             let token_result = self.next_token();
             if let Ok(token) = &token_result {
-                self.previous = Some(token.kind.clone());
+                if token.kind == TokenKind::RightParen && self.last_was_condition_close {
+                    self.previous = None;
+                } else {
+                    self.previous = Some(token.kind.clone());
+                }
+                self.last_was_condition_close = false;
             }
             if token_result
                 .as_ref()
@@ -83,8 +94,24 @@ impl Lexer {
 
         let kind = match ch {
             // 1文字トークン
-            '(' => TokenKind::LeftParen,
-            ')' => TokenKind::RightParen,
+            '(' => {
+                let is_condition = matches!(
+                    self.previous.as_ref(),
+                    Some(
+                        TokenKind::If
+                            | TokenKind::While
+                            | TokenKind::For
+                            | TokenKind::Catch
+                            | TokenKind::With
+                    )
+                );
+                self.condition_parens.push(is_condition);
+                TokenKind::LeftParen
+            }
+            ')' => {
+                self.last_was_condition_close = self.condition_parens.pop().unwrap_or(false);
+                TokenKind::RightParen
+            }
             '{' => TokenKind::LeftBrace,
             '}' => TokenKind::RightBrace,
             '[' => TokenKind::LeftBracket,
