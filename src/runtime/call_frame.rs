@@ -31,6 +31,11 @@ pub struct CallFrame {
     pub this: JSValue,
     pub new_target: JSValue,
     pub function_name: Option<FunctionName>,
+    /// `this` value established by a `super(...)` call in a derived
+    /// constructor. `None` until `super(...)` runs; afterwards `LoadThis`
+    /// yields this value (the object the superclass construct produced)
+    /// instead of the provisional `this` the outer construct allocated.
+    pub derived_this: Option<JSValue>,
 }
 
 impl CallFrame {
@@ -45,6 +50,7 @@ impl CallFrame {
             this,
             new_target,
             function_name,
+            derived_this: None,
         }
     }
 }

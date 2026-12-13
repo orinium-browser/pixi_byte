@@ -1160,6 +1160,29 @@ fn date_parse_iso_and_constructor_string() {
 }
 
 #[test]
+fn date_subclass_instance_keeps_time_value() {
+    let mut engine = JSEngine::new();
+    assert_eq!(
+        engine
+            .eval(
+                "class C extends Date { constructor(...a) { super(...a); } } new C(1234).getTime()"
+            )
+            .unwrap(),
+        JSValue::from_number(1234.0)
+    );
+    assert_eq!(engine.eval("class D extends Date { constructor(...a) { super(...a); } } new D('2024-01-01T00:00:00Z').toISOString()").unwrap(), JSValue::from_string("2024-01-01T00:00:00.000Z".to_string()));
+}
+
+#[test]
+fn date_subclass_private_field_super_gettime() {
+    let mut engine = JSEngine::new();
+    let v = engine.eval("class C extends Date { #e = super.getTime() + 1000; constructor(...a) { super(...a); } getE() { return this.#e; } } new C(1234).getE()");
+    assert_eq!(v.unwrap(), JSValue::from_number(2234.0));
+    let v2 = engine.eval("class D extends Date { #e = super.getTime(); constructor(...a) { super(...a); } getE() { return this.#e; } } new D('2024-01-01T00:00:00Z').getE()");
+    assert_eq!(v2.unwrap(), JSValue::from_number(1704067200000.0));
+}
+
+#[test]
 fn date_prototype_constructor_is_date() {
     let mut engine = JSEngine::new();
     assert_eq!(

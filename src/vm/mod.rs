@@ -1055,7 +1055,11 @@ impl VM {
             }
 
             Opcode::LoadThis => {
-                let value = self.current_frame().this.clone();
+                let frame = self.current_frame();
+                let value = frame
+                    .derived_this
+                    .clone()
+                    .unwrap_or_else(|| frame.this.clone());
                 self.stack.push(value);
             }
 
@@ -2229,6 +2233,51 @@ impl VM {
                     self.construct_value(constructor, args, constructor_name.as_deref())?;
                 self.stack.push(result);
             }
+            Opcode::ConstructWithNewTarget(arg_count, constructor_name) => {
+                let mut args = Vec::with_capacity(*arg_count);
+                for _ in 0..*arg_count {
+                    args.push(self.pop()?);
+                }
+                args.reverse();
+                let new_target = self.pop()?;
+                let constructor = self.pop()?;
+                let result = self.construct_with_new_target(
+                    constructor,
+                    args,
+                    Some(new_target),
+                    constructor_name.as_deref(),
+                )?;
+                self.current_frame_mut().derived_this = Some(result.clone());
+                self.stack.push(result);
+            }
+            Opcode::ConstructWithNewTargetArray(constructor_name) => {
+                let args_value = self.pop()?;
+                let args = match args_value.as_object() {
+                    Some(object) => {
+                        let len = object.borrow().get("length").as_number().unwrap_or(0.0) as usize;
+                        let mut args = Vec::with_capacity(len);
+                        for index in 0..len {
+                            args.push(object.borrow().get(&index.to_string()));
+                        }
+                        args
+                    }
+                    None => {
+                        return Err(JSError::TypeError(
+                            "spread arguments must be an array".to_string(),
+                        ));
+                    }
+                };
+                let new_target = self.pop()?;
+                let constructor = self.pop()?;
+                let result = self.construct_with_new_target(
+                    constructor,
+                    args,
+                    Some(new_target),
+                    constructor_name.as_deref(),
+                )?;
+                self.current_frame_mut().derived_this = Some(result.clone());
+                self.stack.push(result);
+            }
             Opcode::ConstructArray(constructor_name) => {
                 let args_value = self.pop()?;
                 let args = match args_value.as_object() {
@@ -2456,6 +2505,22 @@ impl VM {
         // 呼び出し元の execute ループで残っていた current_pc をリセットする。
         self.current_pc = 0;
         let result = self.execute(&func, None);
+        let result = result.map(|value| {
+            // Derived constructor that called `super(...)` and does not
+            // return an object implicitly returns the `super(...)` result.
+            match self.frames.last() {
+                Some(frame) => match (&frame.derived_this, value.kind()) {
+                    (Some(derived), JsValueKind::Undefined)
+                    | (Some(derived), JsValueKind::Null)
+                    | (Some(derived), JsValueKind::Boolean)
+                    | (Some(derived), JsValueKind::Number)
+                    | (Some(derived), JsValueKind::String)
+                    | (Some(derived), JsValueKind::BigInt) => derived.clone(),
+                    _ => value,
+                },
+                None => value,
+            }
+        });
 
         if let Some(frame) = self.frames.pop() {
             let env = frame.env.clone();
@@ -3726,7 +3791,9 @@ pub fn dump_code_window(chunk: &BytecodeChunk, code: &[Opcode], center: usize) {
                     .take(80)
                     .collect::<String>()
             ),
-            Opcode::Construct(_, name) => format!(" construct={name:?}"),
+            Opcode::Construct(_, name) | Opcode::ConstructWithNewTarget(_, name) => {
+                format!(" construct={name:?}")
+            }
             _ => String::new(),
         };
         let marker = if index == center { ">>" } else { "  " };

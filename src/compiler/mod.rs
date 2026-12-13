@@ -121,6 +121,12 @@ pub enum Opcode {
     CallMethodOptionalArray,
     Construct(usize, Option<String>), // コンストラクタ呼び出し（引数個数、診断用の名前）
     ConstructArray(Option<String>), // コンストラクタ呼び出し（展開済み引数配列） - スタック: ..., func, args
+    /// `super(...)`: construct the superclass with the current `new.target`
+    /// so built-in bases initialise internal slots on the subclass instance.
+    /// Stack: ..., constructor, newTarget, arg1..argN
+    ConstructWithNewTarget(usize, Option<String>),
+    /// Spread form of `ConstructWithNewTarget`. Stack: ..., constructor, newTarget, args
+    ConstructWithNewTargetArray(Option<String>),
 
     /// 動的インポート: `import(specifier)` - スタック: ..., specifier
     DynamicImport(usize),
@@ -1739,14 +1745,10 @@ impl Compiler {
                     })?;
                     let name = self.intern_name(&binding)?;
                     self.chunk.emit(Opcode::LoadVar(name));
-                    let call = self
-                        .chunk
-                        .add_constant(JSValue::from_string("call".to_string()));
-                    self.chunk.emit(Opcode::LoadConst(call));
+                    let new_target = self.intern_name("__pixi_new_target")?;
+                    self.chunk.emit(Opcode::LoadVar(new_target));
                     if args.iter().any(|arg| matches!(arg, Expression::Spread(_))) {
                         self.chunk.emit(Opcode::NewArray(0));
-                        self.chunk.emit(Opcode::LoadThis);
-                        self.chunk.emit(Opcode::ArrayAppend);
                         for arg in args {
                             match arg {
                                 Expression::Spread(value) => {
@@ -1759,13 +1761,17 @@ impl Compiler {
                                 }
                             }
                         }
-                        self.chunk.emit(Opcode::CallMethodArray);
+                        self.chunk.emit(Opcode::ConstructWithNewTargetArray(Some(
+                            "super constructor".to_string(),
+                        )));
                     } else {
-                        self.chunk.emit(Opcode::LoadThis);
                         for arg in &args {
                             self.compile_expression(arg.clone())?;
                         }
-                        self.chunk.emit(Opcode::CallMethod(args.len() + 1));
+                        self.chunk.emit(Opcode::ConstructWithNewTarget(
+                            args.len(),
+                            Some("super constructor".to_string()),
+                        ));
                     }
                     return Ok(());
                 }
