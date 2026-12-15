@@ -2076,11 +2076,12 @@ impl Parser {
                 continue;
             }
 
-            let async_method = matches!(&self.current().kind, TokenKind::Async)
-                && (matches!(self.next.kind, TokenKind::Star)
+            let async_method = self.check(&TokenKind::Async)
+                && self.current().span.line == self.next.span.line
+                && (self.next.kind.identifier_name().is_some()
                     || matches!(
-                        &self.next.kind,
-                        TokenKind::Identifier(_)
+                        self.next.kind,
+                        TokenKind::Star
                             | TokenKind::LeftBracket
                             | TokenKind::String(_)
                             | TokenKind::NumberLiteral(_)
@@ -2365,7 +2366,26 @@ impl Parser {
     }
 
     fn expect_identifier_name(&mut self, message: &str) -> JSResult<String> {
-        let name = match &self.current().kind {
+        let name = self
+            .current()
+            .kind
+            .identifier_name()
+            .ok_or_else(|| {
+                JSError::SyntaxError(
+                    format!("{}: found {}", message, self.current().kind),
+                    self.current().span,
+                )
+            })?
+            .to_string();
+        self.advance()?;
+        Ok(name)
+    }
+}
+
+impl TokenKind {
+    /// Property names can also be reserved words, as in `async delete() {}`.
+    pub(crate) fn identifier_name(&self) -> Option<&str> {
+        Some(match self {
             TokenKind::Identifier(name) => name.as_str(),
             TokenKind::True => "true",
             TokenKind::False => "false",
@@ -2408,16 +2428,8 @@ impl Parser {
             TokenKind::Instanceof => "instanceof",
             TokenKind::With => "with",
             TokenKind::Debugger => "debugger",
-            _ => {
-                return Err(JSError::SyntaxError(
-                    format!("{}: found {}", message, self.current().kind),
-                    self.current().span,
-                ));
-            }
-        }
-        .to_string();
-        self.advance()?;
-        Ok(name)
+            _ => return None,
+        })
     }
 }
 

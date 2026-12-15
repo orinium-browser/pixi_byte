@@ -301,6 +301,9 @@ fn byte_offsets(source: &str) -> Vec<usize> {
 /// only rewrites statement lists, so those keep their current behaviour.
 fn async_body_range(tokens: &[Token], async_at: usize) -> Option<(usize, usize)> {
     let mut i = async_at + 1;
+    if tokens.get(i)?.span.line != tokens[async_at].span.line {
+        return None;
+    }
     match tokens.get(i)?.kind {
         TokenKind::Function => {
             i += 1;
@@ -328,6 +331,16 @@ fn async_body_range(tokens: &[Token], async_at: usize) -> Option<(usize, usize)>
                 }
                 _ => return None,
             }
+        }
+        ref key
+            if key.identifier_name().is_some()
+                || matches!(key, TokenKind::String(_) | TokenKind::NumberLiteral(_)) =>
+        {
+            i += 1;
+            if !matches!(tokens.get(i)?.kind, TokenKind::LeftParen) {
+                return None;
+            }
+            i = matching_paren(tokens, i)? + 1;
         }
         TokenKind::LeftParen => {
             i = matching_paren(tokens, i)? + 1;
