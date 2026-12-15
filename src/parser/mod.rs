@@ -2076,7 +2076,7 @@ impl Parser {
                 continue;
             }
 
-            if matches!(&self.current().kind, TokenKind::Async)
+            let async_method = matches!(&self.current().kind, TokenKind::Async)
                 && (matches!(self.next.kind, TokenKind::Star)
                     || matches!(
                         &self.next.kind,
@@ -2084,14 +2084,13 @@ impl Parser {
                             | TokenKind::LeftBracket
                             | TokenKind::String(_)
                             | TokenKind::NumberLiteral(_)
-                    ))
-            {
-                // async method shorthand: `async name(...) {}`, `async *name(...) {}`,
-                // `async [computed](...) {}`. Consumed like the existing method
-                // shorthand below; the async/suspendable behavior is a later concern.
-                // (`async` as a plain property key is excluded because its next
-                // token is `:`, `,` or `}`, none of which are method-name starts.)
-                self.advance()?; // 'async'
+                    ));
+            if async_method || self.check(&TokenKind::Star) {
+                // Named and computed generators share the same method body,
+                // with or without the optional async modifier.
+                if async_method {
+                    self.advance()?;
+                }
                 let is_generator = self.eat(&TokenKind::Star)?;
                 let (key, computed_name) = if self.eat(&TokenKind::LeftBracket)? {
                     let key = self.parse_expression()?;
