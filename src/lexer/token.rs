@@ -194,7 +194,7 @@ impl fmt::Display for TokenKind {
             TokenKind::Identifier(s) => write!(f, "JsIdentifier({})", truncate_debug_string(s)),
             TokenKind::With => write!(f, "With"),
             TokenKind::Debugger => write!(f, "Debugger"),
-            _ => fmt::Display::fmt(self, f),
+            _ => fmt::Debug::fmt(self, f),
         }
     }
 }
@@ -202,7 +202,7 @@ impl fmt::Display for TokenKind {
 /// Debug helper for large token payloads to avoid gigantic logs.
 fn truncate_debug_string(s: &str) -> String {
     if s.len() > 120 {
-        format!("...{}...", &s[..120])
+        format!("...{}...", &s[..s.floor_char_boundary(120)])
     } else {
         s.to_string()
     }
