@@ -171,6 +171,8 @@ pub struct VM {
     pub string_prototype: Rc<RefCell<JSObject>>,
     /// Number.prototype への参照（数値プリミティブのメソッド検索に利用）
     pub number_prototype: Rc<RefCell<JSObject>>,
+    /// Boolean.prototype for property reads and calls on boolean primitives.
+    boolean_prototype: Rc<RefCell<JSObject>>,
     /// Own properties for user-defined callable values, keyed by function identity.
     callable_object_cache: HashMap<u64, Rc<RefCell<JSObject>>>,
     /// Cache size that triggers the next [`VM::reclaim_dead_callable_objects`]
@@ -278,6 +280,12 @@ impl VM {
             Rc::new(RefCell::new(JSObject::new()))
         };
 
+        let boolean_prototype = global_rc
+            .borrow()
+            .get("Boolean")
+            .as_object()
+            .and_then(|ctor| ctor.borrow().get("prototype").as_object())
+            .unwrap_or_else(|| Rc::clone(&object_prototype));
         let global_frame = CallFrame::new(
             Environment::new(),
             JSValue::from_object(global_rc.clone()),
@@ -298,6 +306,7 @@ impl VM {
             last_error_variables: Vec::new(),
             string_prototype,
             number_prototype,
+            boolean_prototype,
             callable_object_cache: HashMap::new(),
             callable_object_sweep_at: CALLABLE_OBJECT_SWEEP_FLOOR,
             native_arg_count: None,
@@ -1593,6 +1602,10 @@ impl VM {
                         let value = self.number_prototype.borrow().get(key);
                         self.stack.push(value);
                     }
+                    JsValueKind::Boolean => {
+                        let key = key_str(&key, key_scratch);
+                        self.stack.push(self.boolean_prototype.borrow().get(key));
+                    }
                     _ => {
                         self.stack.push(JSValue::undefined());
                     }
@@ -1729,6 +1742,10 @@ impl VM {
                         let key_str_val = key_str(&key, key_scratch);
                         let value = self.number_prototype.borrow().get(key_str_val);
                         self.stack.push(value);
+                    }
+                    JsValueKind::Boolean => {
+                        let key = key_str(&key, key_scratch);
+                        self.stack.push(self.boolean_prototype.borrow().get(key));
                     }
                     _ => {
                         self.stack.push(JSValue::undefined());
@@ -2429,6 +2446,7 @@ impl VM {
                     }
                     JsValueKind::String => self.string_prototype.borrow().get(key),
                     JsValueKind::Number => self.number_prototype.borrow().get(key),
+                    JsValueKind::Boolean => self.boolean_prototype.borrow().get(key),
                     _ => {
                         let stack = self
                             .frames
@@ -3100,7 +3118,7 @@ impl VM {
         let proto_name = match value.kind() {
             JsValueKind::String => "String",
             JsValueKind::Number => "Number",
-            JsValueKind::Boolean => "Boolean",
+            JsValueKind::Boolean => return Some(Rc::clone(&self.boolean_prototype)),
             JsValueKind::BigInt => "BigInt",
             _ => return None,
         };
@@ -3278,6 +3296,7 @@ impl VM {
             }
             JsValueKind::String => Ok(self.string_prototype.borrow().get(key)),
             JsValueKind::Number => Ok(self.number_prototype.borrow().get(key)),
+            JsValueKind::Boolean => Ok(self.boolean_prototype.borrow().get(key)),
             _ => Ok(JSValue::undefined()),
         }
     }
@@ -3803,10 +3822,12 @@ impl VM {
             JsValueKind::Number => Ok(Rc::new(RefCell::new(JSObject::with_prototype(Some(
                 Rc::clone(&self.number_prototype),
             ))))),
-            // Boolean / BigInt / Symbol（文字列表現）: 現状専用 prototype がないため Object.prototype を使う
-            JsValueKind::Boolean | JsValueKind::BigInt => Ok(Rc::new(RefCell::new(
-                JSObject::with_prototype(Some(Rc::clone(&self.object_prototype))),
-            ))),
+            JsValueKind::Boolean => Ok(Rc::new(RefCell::new(JSObject::with_prototype(Some(
+                Rc::clone(&self.boolean_prototype),
+            ))))),
+            JsValueKind::BigInt => Ok(Rc::new(RefCell::new(JSObject::with_prototype(Some(
+                Rc::clone(&self.object_prototype),
+            ))))),
             JsValueKind::Null | JsValueKind::Undefined => {
                 let stack = self.formatted_js_stack();
                 let stack = if stack.is_empty() {
