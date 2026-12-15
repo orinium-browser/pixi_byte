@@ -627,6 +627,11 @@ fn lower_body_inner(body: &str) -> Option<String> {
         let _ = descended;
     }
 
+    // Keep the initializer boundaries before hoisting any operands. Otherwise
+    // `let x = await f(), y = await g(x)` calls g before x has been bound.
+    if let Some(rewritten) = prepare_awaited_declaration(body, &tokens, &byte_at) {
+        return Some(lower_body(&rewritten).unwrap_or(rewritten));
+    }
     // An `await` inside an `if`/`while`/`for`/`switch` header moves to a `let`
     // binding placed right before that statement.
     if let Some(lowered) = hoist_one_header(body) {
@@ -779,6 +784,59 @@ fn lower_body_inner(body: &str) -> Option<String> {
     // continuation lowering can take over.
     if let Some(hoisted) = hoist_first_statement(body, true) {
         return Some(lower_body(&hoisted).unwrap_or(hoisted));
+    }
+    None
+}
+
+fn prepare_awaited_declaration(body: &str, tokens: &[Token], byte_at: &[usize]) -> Option<String> {
+    let mut depth = 0usize;
+    for (i, token) in tokens.iter().enumerate() {
+        match token.kind {
+            TokenKind::LeftParen | TokenKind::LeftBracket | TokenKind::LeftBrace => depth += 1,
+            TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            TokenKind::Let | TokenKind::Const | TokenKind::Var if depth == 0 => {
+                // Splitting an unbraced conditional body would move later
+                // initializers outside the condition.
+                if i > 0
+                    && !matches!(
+                        tokens[i - 1].kind,
+                        TokenKind::Semicolon | TokenKind::RightBrace
+                    )
+                {
+                    continue;
+                }
+                let scan = scan_statement(tokens, i);
+                let start = byte_at[token.span.start];
+                let end = tokens
+                    .get(scan.end)
+                    .map_or(body.len(), |t| byte_at[t.span.start]);
+                let statement = &body[start..end];
+                if !statement.contains("await") || !has_outer_await(statement) {
+                    continue;
+                }
+                if !scan.commas.is_empty() {
+                    let keyword = &body[start..byte_at[token.span.end]];
+                    let mut result = body.to_owned();
+                    for comma in scan.commas.into_iter().rev() {
+                        let span = &tokens[comma].span;
+                        result.replace_range(
+                            byte_at[span.start]..byte_at[span.end],
+                            &format!("; {keyword} "),
+                        );
+                    }
+                    return Some(result);
+                }
+                // An await in either arm must stay behind the condition.
+                if statement.contains('?')
+                    && let Some(rewritten) = rewrite_conditional_statement(statement, start)
+                {
+                    return Some(format!("{}{}{}", &body[..start], rewritten, &body[end..]));
+                }
+            }
+            _ => {}
+        }
     }
     None
 }
@@ -3925,7 +3983,7 @@ fn starts_with_block_head_statement(text: &str) -> bool {
 /// statement. For an `await` inside a `?:` branch that runs both branches.
 /// The `if`/`else` form keeps the branch lazy, and block lowering then
 /// handles the `await` inside each branch.
-fn rewrite_conditional_statement(statement: &str) -> Option<String> {
+fn rewrite_conditional_statement(statement: &str, offset: usize) -> Option<String> {
     let tokens: Vec<Token> = Lexer::new(statement).filter_map(Result::ok).collect();
     if tokens.is_empty() {
         return None;
@@ -4019,10 +4077,13 @@ fn rewrite_conditional_statement(statement: &str) -> Option<String> {
     if !consequent.contains("await") && !alternate.contains("await") {
         return None;
     }
-    let temp = format!("__pixi_cond_{}", byte_at[tokens[question_at].span.start]);
+    let temp = format!(
+        "__pixi_cond_{}",
+        offset + byte_at[tokens[question_at].span.start]
+    );
     match declaration {
         Some((kind, name)) => Some(format!(
-            "{kind} {name}; if ({test}) {{ {name} = {consequent}; }} else {{ {name} = {alternate}; }}"
+            "let {temp}; if ({test}) {{ {temp} = {consequent}; }} else {{ {temp} = {alternate}; }} {kind} {name} = {temp};"
         )),
         None => Some(format!(
             "{{ let {temp}; if ({test}) {{ {temp} = {consequent}; }} else {{ {temp} = {alternate}; }} }}"
@@ -4037,7 +4098,7 @@ fn lower_single_statement(statement: &str, following: &[String]) -> Option<Strin
     // `test ? await a() : await b()`: rewrite to `if`/`else` first so only the
     // taken branch runs. Without this the statement rules below lift both
     // operands out and execute both branches.
-    if let Some(rewritten) = rewrite_conditional_statement(statement) {
+    if let Some(rewritten) = rewrite_conditional_statement(statement, 0) {
         if let Some(lowered) = lower_body(&terminated(&rewritten)) {
             return Some(lowered);
         }
