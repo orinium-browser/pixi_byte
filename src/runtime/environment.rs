@@ -4,6 +4,17 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Debug, Clone)]
+pub(crate) struct Import {
+    pub namespace: JSValue,
+    pub key: Option<JSValue>,
+}
+
+pub(crate) enum Binding {
+    Local(JSValue),
+    Imported(Import),
+}
+
 /// 環境レコード（レキシカルスコープチェーン）。
 ///
 /// 束縛の**キーは [`NameId`]（インターニングされた変数名）**であり、`String` を
@@ -18,6 +29,9 @@ use std::rc::Rc;
 #[derive(Debug)]
 pub struct Environment {
     bindings: Rc<RefCell<FxHashMap<NameId, JSValue>>>,
+    // Only module environments need this table. Ordinary scopes keep their
+    // compact JSValue bindings and don't allocate another map.
+    imports: Option<Box<FxHashMap<NameId, Import>>>,
     outer: Option<Rc<RefCell<Environment>>>,
 }
 
@@ -26,6 +40,7 @@ impl Clone for Environment {
         crate::census::environment_created();
         Self {
             bindings: Rc::clone(&self.bindings),
+            imports: self.imports.clone(),
             outer: self.outer.as_ref().map(Rc::clone),
         }
     }
@@ -43,6 +58,7 @@ impl Environment {
         Self {
             bindings: Rc::new(RefCell::new(FxHashMap::default())),
             outer: None,
+            imports: None,
         }
     }
 
@@ -51,6 +67,7 @@ impl Environment {
         Self {
             bindings: Rc::new(RefCell::new(FxHashMap::default())),
             outer: Some(outer),
+            imports: None,
         }
     }
 
@@ -91,6 +108,12 @@ impl Environment {
         self.bindings.borrow_mut().insert(name, value);
     }
 
+    pub(crate) fn bind_import(&mut self, name: NameId, import: Import) {
+        self.imports
+            .get_or_insert_with(Default::default)
+            .insert(name, import);
+    }
+
     pub fn define_if_absent(&self, name: NameId, value: JSValue) {
         self.bindings.borrow_mut().entry(name).or_insert(value);
     }
@@ -107,6 +130,13 @@ impl Environment {
                 return true;
             }
         }
+        if self
+            .imports
+            .as_ref()
+            .is_some_and(|imports| imports.contains_key(&name))
+        {
+            return false;
+        }
         if let Some(ref outer) = self.outer {
             return outer.borrow().set(name, value);
         }
@@ -119,11 +149,23 @@ impl Environment {
     /// `None` を返し、グローバル解決は VM 側（`LoadVar` のハンドラ）が
     /// `BytecodeChunk::intern` で `NameId` を名前に戻して実施する。
     pub fn get_lexical(&self, name: NameId) -> Option<JSValue> {
+        match self.lookup(name)? {
+            Binding::Local(value) => Some(value),
+            // Loop scope cloning only needs local values. Accessor-backed
+            // imports must be dereferenced by the VM.
+            Binding::Imported(_) => None,
+        }
+    }
+
+    pub(crate) fn lookup(&self, name: NameId) -> Option<Binding> {
         if let Some(v) = self.bindings.borrow().get(&name) {
-            return Some(v.clone());
+            return Some(Binding::Local(v.clone()));
+        }
+        if let Some(import) = self.imports.as_ref().and_then(|imports| imports.get(&name)) {
+            return Some(Binding::Imported(import.clone()));
         }
         if let Some(ref outer) = self.outer {
-            return outer.borrow().get_lexical(name);
+            return outer.borrow().lookup(name);
         }
         None
     }

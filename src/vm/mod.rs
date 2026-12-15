@@ -10,6 +10,7 @@ pub mod optimize;
 use crate::compiler::{BytecodeChunk, Opcode};
 use crate::error::{JSError, JSResult};
 use crate::intern::{FunctionParam, NameId};
+use crate::runtime::{Binding, Import};
 use crate::runtime::{CallFrame, Environment, FunctionName};
 use crate::value::jsobject::{JSObject, Property};
 use crate::value::jsvalue::{
@@ -1031,20 +1032,37 @@ impl VM {
             Opcode::LoadVarGetIndex(name) => {
                 return self.execute_load_var_get_index(*name, chunk, key_scratch);
             }
+            Opcode::BindImport { local, key } => {
+                let namespace = self.pop()?;
+                let key = key.map(|idx| chunk.constants[idx].clone());
+                self.current_env()
+                    .borrow_mut()
+                    .bind_import(*local, Import { namespace, key });
+            }
             Opcode::LoadVar(name) | Opcode::LoadConstructor(name) => {
-                let value = if let Some(val) = self.current_env().borrow().get_lexical(*name) {
-                    val
-                } else {
-                    let intern = chunk.intern.borrow();
-                    let name_str = intern.name(*name);
-                    if matches!(opcode, Opcode::LoadConstructor(_))
-                        && !self.global_object.borrow().has_property(name_str)
-                    {
-                        return Err(JSError::ReferenceError(format!(
-                            "{name_str} is not defined"
-                        )));
+                let binding = self.current_env().borrow().lookup(*name);
+                let value = match binding {
+                    Some(Binding::Local(value)) => value,
+                    Some(Binding::Imported(Import {
+                        namespace,
+                        key: None,
+                    })) => namespace,
+                    Some(Binding::Imported(Import {
+                        namespace,
+                        key: Some(key),
+                    })) => self.get_property_with_receiver(&namespace, &key, &namespace)?,
+                    None => {
+                        let intern = chunk.intern.borrow();
+                        let name_str = intern.name(*name);
+                        if matches!(opcode, Opcode::LoadConstructor(_))
+                            && !self.global_object.borrow().has_property(name_str)
+                        {
+                            return Err(JSError::ReferenceError(format!(
+                                "{name_str} is not defined"
+                            )));
+                        }
+                        self.global_object.borrow().get(name_str)
                     }
-                    self.global_object.borrow().get(name_str)
                 };
                 self.stack.push(value);
             }
@@ -1067,6 +1085,12 @@ impl VM {
                     .pop()
                     .ok_or_else(|| JSError::InternalError("Stack underflow".to_string()))?;
                 if !self.current_env().borrow().set(*name, value.clone()) {
+                    if matches!(
+                        self.current_env().borrow().lookup(*name),
+                        Some(Binding::Imported(_))
+                    ) {
+                        return Err(JSError::TypeError("Cannot assign to an import".into()));
+                    }
                     let intern = chunk.intern.borrow();
                     let name_str = intern.name(*name);
                     if self.global_object.borrow().has_property(name_str) {

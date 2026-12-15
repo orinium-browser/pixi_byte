@@ -24,6 +24,11 @@ pub enum Opcode {
     /// Assignment that found no binding: strict mode throws a `ReferenceError`
     /// where sloppy mode creates a global property.
     StoreVarStrict(NameId),
+    /// Store a read-only reference to a module namespace and optional export.
+    BindImport {
+        local: NameId,
+        key: Option<usize>,
+    },
     DefineVar(NameId),         // スタックトップを現在のスコープへ新しく束縛
     DefineVarIfAbsent(NameId), // var hoisting without replacing parameters
     EnterScope,
@@ -1430,18 +1435,15 @@ impl Compiler {
     /// Binds one imported name to a module-local binding.
     ///
     /// `key` is `None` for a namespace import, which binds the namespace
-    /// object itself. Otherwise the namespace's property is read and stored.
+    /// object itself. Named bindings are read from the namespace on each use.
     fn bind_import(&mut self, source: &str, key: Option<&str>, local: &str) -> JSResult<()> {
         self.emit_import_namespace(source)?;
-        if let Some(key) = key {
-            let key = self
-                .chunk
-                .add_constant(JSValue::from_string(key.to_string()));
-            self.chunk.emit(Opcode::LoadConst(key));
-            self.chunk.emit(Opcode::GetProperty);
-        }
+        let key = key.map(|key| {
+            self.chunk
+                .add_constant(JSValue::from_string(key.to_string()))
+        });
         let local = self.intern_name(local)?;
-        self.chunk.emit(Opcode::DefineVar(local));
+        self.chunk.emit(Opcode::BindImport { local, key });
         Ok(())
     }
 
@@ -1470,13 +1472,21 @@ impl Compiler {
         Ok(())
     }
 
-    fn load_module_value(&mut self, source: &str, key: &str) -> JSResult<()> {
-        self.emit_import_namespace(source)?;
-        let key = self
-            .chunk
-            .add_constant(JSValue::from_string(key.to_string()));
+    /// An exported declaration is a live binding. The getter closes over the
+    /// module scope, so writes inside nested functions are visible to importers.
+    fn export_binding(&mut self, local: String, exported: String) -> JSResult<()> {
+        let exports = self.intern_name("__pixi_module_exports__")?;
+        self.chunk.emit(Opcode::LoadVar(exports));
+        self.compile_expression(Expression::Function {
+            name: None,
+            params: Vec::new(),
+            body: vec![Statement::Return(Some(Expression::Identifier(local)))],
+            is_generator: false,
+        })?;
+        let key = self.chunk.add_constant(JSValue::from_string(exported));
         self.chunk.emit(Opcode::LoadConst(key));
-        self.chunk.emit(Opcode::GetProperty);
+        self.chunk.emit(Opcode::ObjectDefineGetter);
+        self.chunk.emit(Opcode::Pop);
         Ok(())
     }
 
@@ -1517,23 +1527,23 @@ impl Compiler {
             let mut names = Vec::new();
             export_declaration_names(&declaration, &mut names);
             for name in names {
-                self.load_local_value(&name)?;
-                self.store_module_export(&name)?;
+                self.export_binding(name.clone(), name)?;
             }
         }
         match source {
             Some(source) => {
                 for (imported, exported) in specifiers {
                     let exported = exported.unwrap_or_else(|| imported.clone());
-                    self.load_module_value(&source, &imported)?;
-                    self.store_module_export(&exported)?;
+                    let local = format!("__pixi_reexport_{}", self.next_temporary);
+                    self.next_temporary += 1;
+                    self.bind_import(&source, Some(&imported), &local)?;
+                    self.export_binding(local, exported)?;
                 }
             }
             None => {
                 for (local, exported) in specifiers {
                     let exported = exported.unwrap_or_else(|| local.clone());
-                    self.load_local_value(&local)?;
-                    self.store_module_export(&exported)?;
+                    self.export_binding(local, exported)?;
                 }
             }
         }
