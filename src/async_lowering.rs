@@ -2058,7 +2058,9 @@ fn lower_for_loop(
     let with_next = if has_abrupt {
         loop_body.clone()
     } else {
-        format!("{loop_body}\n{update};\nreturn {step}();")
+        // The original closing brace permits automatic semicolon insertion.
+        // Separate the final await from the generated update explicitly.
+        format!("{loop_body}\n;{update};\nreturn {step}();")
     };
     let lowered_body = lower_body(&with_next)?;
     let prefix = &body[..byte_at[tokens[for_at].span.start]];
@@ -2152,7 +2154,7 @@ fn lower_while_loop(
     let with_next = if has_abrupt {
         loop_body.clone()
     } else {
-        format!("{loop_body}\nreturn {step}();")
+        format!("{loop_body}\n;return {step}();")
     };
     let lowered_body = lower_body(&with_next)?;
     let prefix = &body[..byte_at[tokens[while_at].span.start]];
@@ -2458,7 +2460,7 @@ fn lower_for_of(body: &str, tokens: &[Token], byte_at: &[usize], for_at: usize) 
     let with_next = if continuation_needed {
         loop_body.clone()
     } else {
-        format!("{loop_body}\nreturn {step}({index_var} + 1);")
+        format!("{loop_body}\n;return {step}({index_var} + 1);")
     };
 
     let lowered_body = lower_body(&with_next)?;
