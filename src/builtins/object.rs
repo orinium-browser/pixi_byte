@@ -429,13 +429,23 @@ fn object_is_prototype_of(vm: &mut crate::vm::VM, mut args: Vec<JSValue>) -> JSR
 
 /// Object.prototype.toString のネイティブ実装
 pub(crate) fn object_to_string(
-    _vm: &mut crate::vm::VM,
+    vm: &mut crate::vm::VM,
     mut args: Vec<JSValue>,
 ) -> JSResult<JSValue> {
     if args.is_empty() {
         return Ok(JSValue::from_str("[object Object]"));
     }
     let receiver = args.remove(0);
+    if receiver.is_object() || receiver.is_callable() {
+        let tag = vm.get_property_with_receiver(
+            &receiver,
+            &JSValue::from_str("@@toStringTag"),
+            &receiver,
+        )?;
+        if let Some(name) = tag.as_string() {
+            return Ok(JSValue::from_string(format!("[object {name}]")));
+        }
+    }
     match receiver.kind() {
         JsValueKind::Object => {
             let object = receiver.as_object().unwrap();
