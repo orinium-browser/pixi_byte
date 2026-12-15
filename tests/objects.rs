@@ -555,7 +555,7 @@ fn setter_updates_internal_state() {
     chunk.emit(pixi_byte::compiler::Opcode::LoadConst(idx_obj));
     chunk.emit(pixi_byte::compiler::Opcode::LoadConst(idx_key));
     chunk.emit(pixi_byte::compiler::Opcode::LoadConst(idx_val));
-    chunk.emit(pixi_byte::compiler::Opcode::SetProperty);
+    chunk.emit(pixi_byte::compiler::Opcode::SetProperty { strict: false });
     chunk.emit(pixi_byte::compiler::Opcode::Return);
 
     let _ = vm.execute(&chunk, None).unwrap();
@@ -621,7 +621,7 @@ fn host_property_hooks_handle_missing_properties() {
     write.emit(pixi_byte::compiler::Opcode::LoadConst(object));
     write.emit(pixi_byte::compiler::Opcode::LoadConst(key));
     write.emit(pixi_byte::compiler::Opcode::LoadConst(value));
-    write.emit(pixi_byte::compiler::Opcode::SetProperty);
+    write.emit(pixi_byte::compiler::Opcode::SetProperty { strict: false });
     write.emit(pixi_byte::compiler::Opcode::Return);
     vm.execute(&write, None).unwrap();
 
