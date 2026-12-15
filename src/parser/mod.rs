@@ -244,6 +244,9 @@ pub struct ClassField {
     pub computed_name: Option<Box<Expression>>,
     pub is_static: bool,
     pub initializer: Option<Expression>,
+    /// Static blocks share the source-ordered initializer list with fields.
+    /// They do not define a property on the class.
+    pub static_block: Option<Vec<Statement>>,
 }
 
 #[derive(Debug, Clone)]
@@ -1411,6 +1414,24 @@ impl Parser {
                 continue;
             }
             let is_static = self.eat_identifier_name("static")?;
+            if is_static && self.check(&TokenKind::LeftBrace) {
+                let span = self.current().span;
+                let body = self.parse_block()?;
+                if body.iter().any(|stmt| matches!(stmt, Statement::Return(_))) {
+                    return Err(JSError::SyntaxError(
+                        "Illegal return in static block".into(),
+                        span,
+                    ));
+                }
+                fields.push(ClassField {
+                    name: String::new(),
+                    computed_name: None,
+                    is_static,
+                    initializer: None,
+                    static_block: Some(body),
+                });
+                continue;
+            }
             if self.check(&TokenKind::Async) && !matches!(self.next.kind, TokenKind::LeftParen) {
                 self.advance()?;
             }
@@ -1466,6 +1487,7 @@ impl Parser {
                     computed_name,
                     is_static,
                     initializer,
+                    static_block: None,
                 });
                 continue;
             }

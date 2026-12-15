@@ -2807,6 +2807,24 @@ impl Compiler {
         }
 
         for field in static_fields {
+            if let Some(body) = field.static_block {
+                // Each block has its own lexical and var environment. Use the
+                // static method context for super, with the class as this.
+                self.emit_function_value(
+                    None,
+                    Vec::new(),
+                    body,
+                    super_binding.clone(),
+                    false,
+                    FunctionKind::StaticMethod,
+                )?;
+                let call = self.chunk.add_constant(JSValue::from_string("call".into()));
+                self.chunk.emit(Opcode::LoadConst(call));
+                self.chunk.emit(Opcode::LoadVar(class_binding_name));
+                self.chunk.emit(Opcode::CallMethod(1));
+                self.chunk.emit(Opcode::Pop);
+                continue;
+            }
             self.chunk.emit(Opcode::LoadVar(class_binding_name));
             if let Some(computed_name) = field.computed_name {
                 self.compile_expression(*computed_name)?;

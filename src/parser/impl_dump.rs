@@ -504,6 +504,10 @@ impl Expression {
                     );
                 }
                 for field in fields.iter() {
+                    if let Some(block) = &field.static_block {
+                        println!("{next_prefix}├─ static block ({} statements)", block.len());
+                        continue;
+                    }
                     println!(
                         "{next_prefix}├─ {}{}{}",
                         if field.is_static { "static " } else { "" },
