@@ -3481,13 +3481,27 @@ fn brace_opens_function(tokens: &[Token], open: usize, start: usize) -> bool {
     match tokens[previous].kind {
         TokenKind::Arrow => true,
         TokenKind::RightParen => {
+            // Skip the whole parameter list. A default such as options = {}
+            // contains a brace that would otherwise hide the function keyword.
+            let params = matching_paren_back(tokens, previous);
+            if let Some(mut at) = params {
+                if at > start && matches!(tokens[at - 1].kind, TokenKind::Identifier(_)) {
+                    at -= 1;
+                }
+                if at > start && matches!(tokens[at - 1].kind, TokenKind::Star) {
+                    at -= 1;
+                }
+                if at > start && matches!(tokens[at - 1].kind, TokenKind::Function) {
+                    return true;
+                }
+            }
             // A method or function parameter list: the token before `(` is
             // either a name/`]` (method shorthand) or `function`. A call
             // also has an identifier before its `(`, so require that the
             // name is not a call: for a method shorthand it starts the
             // parameter list right after `{`, `,`, `;`, `export` or
             // `static`/`get`/`set`/`async`, or it follows `async`.
-            if let Some(open_paren) = matching_paren_back(tokens, previous)
+            if let Some(open_paren) = params
                 && matches!(
                     tokens
                         .get(open_paren.wrapping_sub(1))
