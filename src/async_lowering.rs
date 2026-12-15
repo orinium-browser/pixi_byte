@@ -228,6 +228,7 @@ fn lower_concise_async_arrow(
     }
 
     let mut depth = 0usize;
+    let mut questions = 0usize;
     let mut end = i;
     for (k, token) in tokens.iter().enumerate().skip(i) {
         match token.kind {
@@ -238,6 +239,11 @@ fn lower_concise_async_arrow(
                 }
                 depth -= 1;
             }
+            // In `flag ? async () => a ? b : c : other`, only the second
+            // colon belongs to the enclosing expression.
+            TokenKind::Question if depth == 0 => questions += 1,
+            TokenKind::Colon if depth == 0 && questions == 0 => break,
+            TokenKind::Colon if depth == 0 => questions -= 1,
             TokenKind::Semicolon | TokenKind::Comma if depth == 0 => break,
             _ => {}
         }
