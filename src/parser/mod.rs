@@ -1847,10 +1847,30 @@ impl Parser {
             }
             TokenKind::Identifier(s) => {
                 let s = s.clone();
+                let line = self.current().span.line;
 
                 self.advance()?;
 
                 if s == "yield" {
+                    // A line break ends yield before an optional operand. Leave
+                    // delimiters for the surrounding expression or statement.
+                    if self.current().span.line != line
+                        || matches!(
+                            self.current().kind,
+                            TokenKind::Comma
+                                | TokenKind::RightParen
+                                | TokenKind::RightBracket
+                                | TokenKind::RightBrace
+                                | TokenKind::Semicolon
+                                | TokenKind::Colon
+                                | TokenKind::Eof
+                        )
+                    {
+                        return Ok(Expression::Yield {
+                            value: Box::new(Expression::Literal(Literal::Undefined)),
+                            delegate: false,
+                        });
+                    }
                     let delegate = self.eat(&TokenKind::Star)?;
                     let value = self.parse_assignment()?;
                     return Ok(Expression::Yield {
