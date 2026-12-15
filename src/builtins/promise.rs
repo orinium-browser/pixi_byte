@@ -96,6 +96,49 @@ pub fn pending_promise(vm: &mut VM) -> (JSValue, JSValue, JSValue) {
     (JSValue::from_object(promise), resolve, reject)
 }
 
+/// Capture the functions supplied by the receiver's constructor. This also
+/// works when withResolvers is borrowed by a user-defined constructor.
+fn capture_resolvers(_vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    let record = args
+        .first()
+        .and_then(JSValue::as_object)
+        .ok_or_else(|| JSError::TypeError("Invalid promise capability".into()))?;
+    let mut record = record.borrow_mut();
+    if !record.get("resolve").is_undefined() || !record.get("reject").is_undefined() {
+        return Err(JSError::TypeError("Promise executor called twice".into()));
+    }
+    for (index, key) in [(1, "resolve"), (2, "reject")] {
+        record.set(
+            key.into(),
+            args.get(index).cloned().unwrap_or(JSValue::undefined()),
+        );
+    }
+    Ok(JSValue::undefined())
+}
+
+fn promise_with_resolvers(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    let constructor = args.first().cloned().unwrap_or(JSValue::undefined());
+    let record = Rc::new(RefCell::new(JSObject::new()));
+    let executor = bound_settler(capture_resolvers, &record);
+    let promise = vm.construct_with_new_target(constructor, vec![executor], None, None)?;
+    let resolve = record.borrow().get("resolve");
+    let reject = record.borrow().get("reject");
+    if !is_callable(&resolve) || !is_callable(&reject) {
+        return Err(JSError::TypeError(
+            "Expected callable resolve and reject functions".into(),
+        ));
+    }
+    let mut result = JSObject::with_prototype(Some(Rc::clone(&vm.object_prototype)));
+    for (key, value) in [
+        ("promise", promise),
+        ("resolve", resolve),
+        ("reject", reject),
+    ] {
+        result.define_property(key.into(), Property::data(value));
+    }
+    Ok(JSValue::from_object(Rc::new(RefCell::new(result))))
+}
+
 pub(crate) fn promise_resolve_static(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
     let value = args.get(1).cloned().unwrap_or(JSValue::undefined());
     if let Some(object) = value.as_object()
@@ -770,6 +813,13 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
     constructor.set(
         "resolve".to_string(),
         JSValue::from_native_function(promise_resolve_static),
+    );
+    constructor.define_property(
+        "withResolvers".into(),
+        Property {
+            enumerable: false,
+            ..Property::data(JSValue::from_native_function(promise_with_resolvers))
+        },
     );
     constructor.set(
         "reject".to_string(),
