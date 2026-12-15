@@ -693,7 +693,7 @@ fn lower_body_inner(body: &str) -> Option<String> {
             continue;
         }
         match token.kind {
-            TokenKind::Try => return lower_try_catch(body, &tokens, &byte_at),
+            TokenKind::Try => return lower_try_catch(body, &tokens, &byte_at, i),
             TokenKind::For => {
                 if let Some(lowered) = lower_for_of(body, &tokens, &byte_at, i) {
                     return Some(lowered);
@@ -2605,12 +2605,18 @@ fn lower_for_of(body: &str, tokens: &[Token], byte_at: &[usize], for_at: usize) 
     ))
 }
 
-fn lower_try_catch(body: &str, tokens: &[Token], byte_at: &[usize]) -> Option<String> {
-    let try_at = tokens
-        .iter()
-        .position(|token| matches!(token.kind, TokenKind::Try))?;
-    let try_open =
-        (try_at + 1..tokens.len()).find(|&i| matches!(tokens[i].kind, TokenKind::LeftBrace))?;
+fn lower_try_catch(
+    body: &str,
+    tokens: &[Token],
+    byte_at: &[usize],
+    try_at: usize,
+) -> Option<String> {
+    // The caller found this try at statement depth. An earlier try in a
+    // nested function belongs to that function's own continuation.
+    let try_open = try_at + 1;
+    if !matches!(tokens.get(try_open)?.kind, TokenKind::LeftBrace) {
+        return None;
+    }
     let try_close = matching_brace(tokens, try_open)?;
 
     let mut cursor = try_close + 1;
