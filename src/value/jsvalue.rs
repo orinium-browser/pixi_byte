@@ -238,6 +238,7 @@ pub enum JsValueKind {
     Number,
     BigInt,
     String,
+    Symbol,
     Object,
     Function,
     ArrowFunction,
@@ -261,6 +262,10 @@ impl Drop for BoxedValue {
 /// ボックス値の実データ。
 enum BoxedPayload {
     Str(Box<str>),
+    Symbol {
+        key: Box<str>,
+        description: Option<Box<str>>,
+    },
     /// 共有された文字列の部分スライス。`base[offset..offset + len]` が文字列本体。
     /// `base` は所有文字列（`Box<str>`）や別の `StrSlice` のベースとメモリを共有でき、
     /// スライス生成時に文字列本体のコピーは発生しない。
@@ -552,6 +557,34 @@ impl JSValue {
     pub fn is_string(&self) -> bool {
         self.kind() == JsValueKind::String
     }
+
+    pub(crate) fn from_symbol(key: String, description: Option<String>) -> Self {
+        boxed_value(
+            JsValueKind::Symbol,
+            BoxedPayload::Symbol {
+                key: key.into_boxed_str(),
+                description: description.map(String::into_boxed_str),
+            },
+        )
+    }
+
+    pub(crate) fn symbol_key(&self) -> Option<&str> {
+        if self.kind() == JsValueKind::Symbol
+            && let BoxedPayload::Symbol { key, .. } = &self.boxed().payload
+        {
+            return Some(key);
+        }
+        None
+    }
+
+    pub(crate) fn symbol_description(&self) -> Option<&str> {
+        if self.kind() == JsValueKind::Symbol
+            && let BoxedPayload::Symbol { description, .. } = &self.boxed().payload
+        {
+            return description.as_deref();
+        }
+        None
+    }
     pub fn is_object(&self) -> bool {
         self.kind() == JsValueKind::Object
     }
@@ -773,6 +806,7 @@ impl JSValue {
             }
             JsValueKind::BigInt => self.as_bigint().unwrap().to_string(),
             JsValueKind::String => self.as_string().unwrap_or("").to_string(),
+            JsValueKind::Symbol => format!("Symbol({})", self.symbol_description().unwrap_or("")),
             JsValueKind::Object => "[object Object]".to_string(),
             JsValueKind::Function | JsValueKind::ArrowFunction => "[function]".to_string(),
             JsValueKind::NativeFunction => "[native function]".to_string(),
@@ -811,6 +845,7 @@ impl JSValue {
                 }
                 trimmed.parse().unwrap_or(f64::NAN)
             }
+            JsValueKind::Symbol => f64::NAN,
             JsValueKind::Object
             | JsValueKind::Function
             | JsValueKind::ArrowFunction
@@ -835,6 +870,7 @@ impl JSValue {
             }
             JsValueKind::BigInt => !self.as_bigint().unwrap().is_zero(),
             JsValueKind::String => !self.as_string().unwrap_or("").is_empty(),
+            JsValueKind::Symbol => true,
             JsValueKind::Object
             | JsValueKind::Function
             | JsValueKind::ArrowFunction
@@ -852,6 +888,7 @@ impl JSValue {
             JsValueKind::Number => "number",
             JsValueKind::BigInt => "bigint",
             JsValueKind::String => "string",
+            JsValueKind::Symbol => "symbol",
             JsValueKind::Object => {
                 let callable = self
                     .as_object()
@@ -891,6 +928,7 @@ impl JSValue {
             (JsValueKind::Number, JsValueKind::Number) => self.as_number() == other.as_number(),
             (JsValueKind::BigInt, JsValueKind::BigInt) => self.as_bigint() == other.as_bigint(),
             (JsValueKind::String, JsValueKind::String) => self.as_string() == other.as_string(),
+            (JsValueKind::Symbol, JsValueKind::Symbol) => self.symbol_key() == other.symbol_key(),
             (JsValueKind::Object, JsValueKind::Object) => {
                 // オブジェクトは参照が同じ場合のみ true
                 let a = self.as_object().unwrap();
@@ -1051,6 +1089,7 @@ impl fmt::Debug for JSValue {
             JsValueKind::Number => write!(f, "Number({})", self.as_number().unwrap()),
             JsValueKind::BigInt => write!(f, "BigInt({})", self.as_bigint().unwrap()),
             JsValueKind::String => write!(f, "String(\"{}\")", self.as_string().unwrap_or("")),
+            JsValueKind::Symbol => write!(f, "{}", self.to_console_string()),
             JsValueKind::Object => write!(f, "Object(...)"),
             JsValueKind::Function => write!(f, "Function(...)"),
             JsValueKind::ArrowFunction => write!(f, "ArrowFunction(...)"),

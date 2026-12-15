@@ -1579,6 +1579,12 @@ impl VM {
                             .unwrap_or_else(|| self.function_prototype.borrow().get(key_str));
                         self.stack.push(value);
                     }
+                    JsValueKind::Symbol => {
+                        self.stack.push(crate::builtins::symbol::property(
+                            &obj,
+                            key_str(&key, key_scratch),
+                        ));
+                    }
                     JsValueKind::String => {
                         let string = obj.as_string().unwrap();
                         let key = key_str(&key, key_scratch);
@@ -1719,6 +1725,12 @@ impl VM {
                             .map(|properties| properties.borrow().get(key_str_val))
                             .unwrap_or_else(|| self.function_prototype.borrow().get(key_str_val));
                         self.stack.push(value);
+                    }
+                    JsValueKind::Symbol => {
+                        self.stack.push(crate::builtins::symbol::property(
+                            &obj,
+                            key_str(&key, key_scratch),
+                        ));
                     }
                     JsValueKind::String => {
                         let string = obj.as_string().unwrap();
@@ -2445,6 +2457,7 @@ impl VM {
                         }
                     }
                     JsValueKind::String => self.string_prototype.borrow().get(key),
+                    JsValueKind::Symbol => crate::builtins::symbol::property(&object, key),
                     JsValueKind::Number => self.number_prototype.borrow().get(key),
                     JsValueKind::Boolean => self.boolean_prototype.borrow().get(key),
                     _ => {
@@ -2894,7 +2907,12 @@ impl VM {
             }
         }
         let names = object_ref.borrow().own_property_names();
-        self.array_from_values(names.into_iter().map(JSValue::from_string).collect())
+        self.array_from_values(
+            names
+                .into_iter()
+                .map(crate::builtins::symbol::from_key)
+                .collect(),
+        )
     }
 
     /// Enumerable string keys honouring Proxy `ownKeys` traps and
@@ -2910,6 +2928,9 @@ impl VM {
     /// for non-proxy objects (`for-in` semantics).
     pub fn enumerable_keys_for_in(&mut self, target: &JSValue) -> Vec<String> {
         self.enumerable_keys_impl(target, true)
+            .into_iter()
+            .filter(|key| !crate::builtins::symbol::is_key(key))
+            .collect()
     }
 
     fn enumerable_keys_impl(&mut self, target: &JSValue, include_inherited: bool) -> Vec<String> {
@@ -3295,6 +3316,7 @@ impl VM {
                 Ok(self.function_prototype.borrow().get(key))
             }
             JsValueKind::String => Ok(self.string_prototype.borrow().get(key)),
+            JsValueKind::Symbol => Ok(crate::builtins::symbol::property(object, key)),
             JsValueKind::Number => Ok(self.number_prototype.borrow().get(key)),
             JsValueKind::Boolean => Ok(self.boolean_prototype.borrow().get(key)),
             _ => Ok(JSValue::undefined()),
@@ -3825,9 +3847,9 @@ impl VM {
             JsValueKind::Boolean => Ok(Rc::new(RefCell::new(JSObject::with_prototype(Some(
                 Rc::clone(&self.boolean_prototype),
             ))))),
-            JsValueKind::BigInt => Ok(Rc::new(RefCell::new(JSObject::with_prototype(Some(
-                Rc::clone(&self.object_prototype),
-            ))))),
+            JsValueKind::Symbol | JsValueKind::BigInt => Ok(Rc::new(RefCell::new(
+                JSObject::with_prototype(Some(Rc::clone(&self.object_prototype))),
+            ))),
             JsValueKind::Null | JsValueKind::Undefined => {
                 let stack = self.formatted_js_stack();
                 let stack = if stack.is_empty() {
@@ -3844,13 +3866,13 @@ impl VM {
 
     /// ToPropertyKey (ES §7.1.20)。
     ///
-    /// エンジン内部では Symbol も `@@...` 接頭辞付き文字列キーで表現されるため、
-    /// プリミティブ化した値をそのまま文字列キーへ変換する。オブジェクトは
-    /// `@@toPrimitive` / `toString` / `valueOf` を経由する。
+    /// Symbol は表示用の文字列と区別し、プロパティ用の識別子を使う。
     pub(crate) fn to_property_key(&mut self, value: JSValue) -> JSResult<String> {
         let primitive = self.to_primitive(value, PrimitiveHint::Default)?;
-        // Symbol 値（@@... 文字列）は ToString と同義
-        Ok(primitive.to_console_string())
+        Ok(primitive
+            .symbol_key()
+            .map(str::to_owned)
+            .unwrap_or_else(|| primitive.to_console_string()))
     }
 
     pub(crate) fn is_callable(&self, value: &JSValue) -> bool {
@@ -4304,7 +4326,7 @@ impl Default for VM {
 /// プロパティキーを `&str` として取り出す。文字列値なら借用（アロケーションなし）、
 /// それ以外（数値キー等）はスクラッチバッファへ書き出して借用を返す。
 fn key_str<'a>(key: &'a JSValue, scratch: &'a mut String) -> &'a str {
-    if let Some(string) = key.as_string() {
+    if let Some(string) = key.as_string().or_else(|| key.symbol_key()) {
         string
     } else {
         *scratch = key.to_console_string();

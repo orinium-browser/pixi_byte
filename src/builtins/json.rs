@@ -60,6 +60,7 @@ fn serialize(
             "Do not know how to serialize a BigInt".to_string(),
         )),
         JsValueKind::String => Ok(Some(quote(value.as_string().unwrap()))),
+        JsValueKind::Symbol => Ok(None),
         JsValueKind::Object => {
             let object = value.as_object().unwrap();
             let identity = Rc::as_ptr(&object) as usize;
@@ -82,6 +83,7 @@ fn serialize(
                     let entries = object
                         .keys()
                         .into_iter()
+                        .filter(|key| !super::symbol::is_key(key))
                         .map(|key| {
                             let value = object.get(&key);
                             (key, value)

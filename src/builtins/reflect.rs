@@ -88,7 +88,7 @@ fn reflect_target(args: &[JSValue]) -> JSResult<JSValue> {
 }
 
 fn property_key(value: &JSValue) -> String {
-    match value.as_string() {
+    match value.as_string().or_else(|| value.symbol_key()) {
         Some(string) => string.to_string(),
         None => value.to_console_string(),
     }

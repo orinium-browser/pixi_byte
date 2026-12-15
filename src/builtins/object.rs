@@ -185,7 +185,7 @@ fn object_get_prototype_of(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResu
         }
         JsValueKind::String => Ok(JSValue::from_object(vm.string_prototype.clone())),
         JsValueKind::Number => Ok(JSValue::from_object(vm.number_prototype.clone())),
-        JsValueKind::Boolean | JsValueKind::BigInt => {
+        JsValueKind::Boolean | JsValueKind::BigInt | JsValueKind::Symbol => {
             Ok(JSValue::from_object(vm.object_prototype.clone()))
         }
         JsValueKind::Null | JsValueKind::Undefined => Err(JSError::TypeError(format!(
@@ -462,6 +462,7 @@ pub(crate) fn object_to_string(
         | JsValueKind::NativeFunction
         | JsValueKind::BoundFunction => Ok(JSValue::from_str("[object Function]")),
         JsValueKind::String => Ok(JSValue::from_str("[object String]")),
+        JsValueKind::Symbol => Ok(JSValue::from_str("[object Symbol]")),
         JsValueKind::Number => Ok(JSValue::from_str("[object Number]")),
         JsValueKind::BigInt => Ok(JSValue::from_str("[object BigInt]")),
         JsValueKind::Boolean => Ok(JSValue::from_str("[object Boolean]")),
@@ -768,6 +769,7 @@ fn object_keys(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValue> 
         let _ = object;
         vm.enumerable_own_keys(&value)
             .into_iter()
+            .filter(|key| !super::symbol::is_key(key))
             .map(JSValue::from_string)
             .collect::<Vec<_>>()
     } else {
@@ -789,6 +791,7 @@ fn object_keys(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValue> 
             | JsValueKind::BoundFunction
             | JsValueKind::Number
             | JsValueKind::BigInt
+            | JsValueKind::Symbol
             | JsValueKind::Boolean => Vec::new(),
             JsValueKind::Object | JsValueKind::Function | JsValueKind::ArrowFunction => {
                 unreachable!("object-like values are handled above")
@@ -819,6 +822,7 @@ fn object_get_own_property_names(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> 
         .borrow()
         .own_property_names()
         .into_iter()
+        .filter(|name| !super::symbol::is_key(name))
         .filter(|name| {
             !matches!(
                 name.as_str(),
@@ -839,12 +843,16 @@ fn object_get_own_property_symbols(
     args: Vec<JSValue>,
 ) -> JSResult<JSValue> {
     let args = object_static_arguments(vm, args);
-    if args.is_empty() {
-        return Err(JSError::TypeError(
-            "Object.getOwnPropertySymbols: missing object argument".to_string(),
-        ));
-    }
-    Ok(vm.array_from_values(Vec::new()))
+    let value = args.into_iter().next().unwrap_or(JSValue::undefined());
+    let object = vm.to_object(value)?;
+    let symbols = object
+        .borrow()
+        .own_property_names()
+        .into_iter()
+        .filter(|key| super::symbol::is_key(key))
+        .map(super::symbol::from_key)
+        .collect();
+    Ok(vm.array_from_values(symbols))
 }
 
 fn enumerable_object(vm: &mut crate::vm::VM, value: &JSValue) -> Option<Rc<RefCell<JSObject>>> {
@@ -871,6 +879,7 @@ fn object_entries(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValu
         .borrow()
         .keys()
         .into_iter()
+        .filter(|key| !super::symbol::is_key(key))
         .map(|key| {
             let value = object.borrow().get(&key);
             vm.array_from_values(vec![JSValue::from_str(&key), value])
@@ -895,6 +904,7 @@ fn object_values(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValue
         .borrow()
         .keys()
         .into_iter()
+        .filter(|key| !super::symbol::is_key(key))
         .map(|key| object.borrow().get(&key))
         .collect();
     Ok(vm.array_from_values(values))
@@ -924,7 +934,8 @@ fn object_from_entries(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<J
                 "Object.fromEntries iterator value must be an object".to_string(),
             ));
         };
-        let key = entry.borrow().get("0").to_string();
+        let raw_key = entry.borrow().get("0");
+        let key = vm.to_property_key(raw_key)?;
         let value = entry.borrow().get("1");
         target.borrow_mut().set(key, value);
     }

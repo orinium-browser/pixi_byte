@@ -3145,6 +3145,7 @@ fn jsvalue_hash(value: &JSValue) -> u64 {
             .hash(&mut hasher),
         JsValueKind::BigInt => value.as_bigint().unwrap().hash(&mut hasher),
         JsValueKind::String => value.as_string().unwrap().hash(&mut hasher),
+        JsValueKind::Symbol => value.symbol_key().unwrap().hash(&mut hasher),
         JsValueKind::Object => {
             let object = value.as_object().unwrap();
             (Rc::as_ptr(&object) as usize as u64).hash(&mut hasher);
