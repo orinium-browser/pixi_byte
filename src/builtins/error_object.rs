@@ -118,12 +118,21 @@ fn install_constructor(
     name: &str,
     mut constructor: JSObject,
     prototype: &Rc<RefCell<JSObject>>,
-) {
+) -> Rc<RefCell<JSObject>> {
+    constructor.define_property(
+        "name".into(),
+        Property {
+            writable: false,
+            enumerable: false,
+            ..Property::data(JSValue::from_string(name.into()))
+        },
+    );
     constructor.set(
         "prototype".into(),
         JSValue::from_object(Rc::clone(prototype)),
     );
-    let value = JSValue::from_object(Rc::new(RefCell::new(constructor)));
+    let constructor = Rc::new(RefCell::new(constructor));
+    let value = JSValue::from_object(Rc::clone(&constructor));
     prototype.borrow_mut().define_property(
         "constructor".into(),
         Property {
@@ -132,6 +141,7 @@ fn install_constructor(
         },
     );
     global.borrow_mut().set(name.into(), value);
+    constructor
 }
 
 /// Installs the global Error constructor.
@@ -157,7 +167,7 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
         JSValue::from_native_function(error_constructor),
     );
     let error_prototype = Rc::new(RefCell::new(prototype));
-    install_constructor(global, "Error", constructor, &error_prototype);
+    let error = install_constructor(global, "Error", constructor, &error_prototype);
 
     let subtypes: [(&str, crate::NativeFunctionType); 6] = [
         ("EvalError", eval_error_constructor),
@@ -171,7 +181,7 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
         let mut subtype_prototype = JSObject::with_prototype(Some(Rc::clone(&error_prototype)));
         subtype_prototype.set("name".to_string(), JSValue::from_string(name.to_string()));
         subtype_prototype.set("message".to_string(), JSValue::from_string(String::new()));
-        let mut subtype_constructor = JSObject::new();
+        let mut subtype_constructor = JSObject::with_prototype(Some(Rc::clone(&error)));
         subtype_constructor.set(
             "__call__".to_string(),
             JSValue::from_native_function(native),
