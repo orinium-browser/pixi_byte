@@ -1651,6 +1651,12 @@ fn scan_statement(tokens: &[Token], from: usize) -> StatementScan {
                 depth += 1;
                 continue;
             }
+            // A closing brace outside the expression terminates the current
+            // statement even when a minifier omitted its final semicolon.
+            TokenKind::RightBrace if depth == 0 => {
+                scan.end = i;
+                return scan;
+            }
             TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
                 depth = depth.saturating_sub(1);
                 continue;
