@@ -4166,7 +4166,7 @@ pub fn statement_spans(source: &str) -> Vec<(usize, usize)> {
     let mut depth = 0usize;
     // One entry per open brace: true when it opens a block, false when it is
     // part of an object literal or a binding pattern.
-    let mut brace_stack: Vec<bool> = Vec::new();
+    let mut brace_stack = Vec::new();
     for (i, token) in tokens.iter().enumerate() {
         match token.kind {
             TokenKind::LeftParen | TokenKind::LeftBracket => depth += 1,
@@ -4197,13 +4197,13 @@ pub fn statement_spans(source: &str) -> Vec<(usize, usize)> {
                             | Some(TokenKind::LeftBrace)
                             | Some(TokenKind::RightBrace)
                     );
-                brace_stack.push(is_block);
+                brace_stack.push((is_block, i));
                 if is_block {
                     depth += 1;
                 }
             }
             TokenKind::RightBrace => {
-                let is_block = brace_stack.pop().unwrap_or(true);
+                let (is_block, open) = brace_stack.pop().unwrap_or((true, i));
                 if is_block {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
@@ -4211,7 +4211,8 @@ pub fn statement_spans(source: &str) -> Vec<(usize, usize)> {
                         let continues = matches!(
                             next,
                             Some(TokenKind::Else | TokenKind::Catch | TokenKind::Finally)
-                        );
+                        ) || (matches!(next, Some(TokenKind::LeftParen))
+                            && is_function_expression_body(&tokens, open));
                         if !continues {
                             let end = extend_over_whitespace(source, byte_at[token.span.end]);
                             if end > *boundaries.last().unwrap_or(&0) {
@@ -4252,6 +4253,32 @@ pub fn statement_spans(source: &str) -> Vec<(usize, usize)> {
         }
     }
     spans
+}
+
+// In `await async function(){}(arg)`, the call belongs to the operand.
+// A declaration followed by a parenthesized statement still ends at `}`.
+fn is_function_expression_body(tokens: &[Token], open: usize) -> bool {
+    if open == 0 || !matches!(tokens[open - 1].kind, TokenKind::RightParen) {
+        return false;
+    }
+    let Some(mut at) = matching_paren_back(tokens, open - 1) else {
+        return false;
+    };
+    if at > 0 && matches!(tokens[at - 1].kind, TokenKind::Identifier(_)) {
+        at -= 1;
+    }
+    if at == 0 || !matches!(tokens[at - 1].kind, TokenKind::Function) {
+        return false;
+    }
+    at -= 1;
+    if at > 0 && matches!(tokens[at - 1].kind, TokenKind::Async) {
+        at -= 1;
+    }
+    at > 0
+        && !matches!(
+            tokens[at - 1].kind,
+            TokenKind::Semicolon | TokenKind::RightBrace | TokenKind::LeftBrace
+        )
 }
 
 /// Index of the `;` that terminates the statement containing `from`.
