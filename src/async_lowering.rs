@@ -629,7 +629,7 @@ fn lower_body_inner(body: &str) -> Option<String> {
 
     // Keep the initializer boundaries before hoisting any operands. Otherwise
     // `let x = await f(), y = await g(x)` calls g before x has been bound.
-    if let Some(rewritten) = prepare_awaited_declaration(body, &tokens, &byte_at) {
+    if let Some(rewritten) = prepare_awaited_statement(body, &tokens, &byte_at) {
         return Some(lower_body(&rewritten).unwrap_or(rewritten));
     }
     // An `await` inside an `if`/`while`/`for`/`switch` header moves to a `let`
@@ -788,7 +788,7 @@ fn lower_body_inner(body: &str) -> Option<String> {
     None
 }
 
-fn prepare_awaited_declaration(body: &str, tokens: &[Token], byte_at: &[usize]) -> Option<String> {
+fn prepare_awaited_statement(body: &str, tokens: &[Token], byte_at: &[usize]) -> Option<String> {
     let mut depth = 0usize;
     for (i, token) in tokens.iter().enumerate() {
         match token.kind {
@@ -796,7 +796,9 @@ fn prepare_awaited_declaration(body: &str, tokens: &[Token], byte_at: &[usize]) 
             TokenKind::RightParen | TokenKind::RightBracket | TokenKind::RightBrace => {
                 depth = depth.saturating_sub(1);
             }
-            TokenKind::Let | TokenKind::Const | TokenKind::Var if depth == 0 => {
+            TokenKind::Let | TokenKind::Const | TokenKind::Var | TokenKind::Return
+                if depth == 0 =>
+            {
                 // Splitting an unbraced conditional body would move later
                 // initializers outside the condition.
                 if i > 0
@@ -813,6 +815,13 @@ fn prepare_awaited_declaration(body: &str, tokens: &[Token], byte_at: &[usize]) 
                     .get(scan.end)
                     .map_or(body.len(), |t| byte_at[t.span.start]);
                 let statement = &body[start..end];
+                // Commas in a return are a sequence expression. Splitting
+                // them like declarators would change the return value.
+                if matches!(token.kind, TokenKind::Return)
+                    && (!scan.commas.is_empty() || !statement.contains('?'))
+                {
+                    continue;
+                }
                 if !statement.contains("await") || !has_outer_await(statement) {
                     continue;
                 }
@@ -4018,6 +4027,7 @@ fn rewrite_conditional_statement(statement: &str, offset: usize) -> Option<Strin
     let test_start;
     let mut declaration: Option<(String, String)> = None;
     match tokens.first().map(|token| &token.kind) {
+        Some(TokenKind::Return) => test_start = byte_at[tokens[0].span.end],
         Some(TokenKind::Let | TokenKind::Const | TokenKind::Var) => {
             // Only a single declarator with an initializer is supported.
             let mut eq_at = None;
@@ -4076,6 +4086,11 @@ fn rewrite_conditional_statement(statement: &str, offset: usize) -> Option<Strin
     }
     if !consequent.contains("await") && !alternate.contains("await") {
         return None;
+    }
+    if matches!(tokens[0].kind, TokenKind::Return) {
+        return Some(format!(
+            "if ({test}) {{ return {consequent}; }} else {{ return {alternate}; }}"
+        ));
     }
     let temp = format!(
         "__pixi_cond_{}",
