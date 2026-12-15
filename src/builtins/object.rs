@@ -338,21 +338,23 @@ fn object_set_prototype_of(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResu
     }
 }
 
+/// Object.hasOwn takes the target as its first argument, even if invoked
+/// through an alias or on a target that shadows hasOwnProperty.
+fn object_has_own(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    let args = object_static_arguments(vm, args);
+    if args.first().is_none_or(|v| v.is_null() || v.is_undefined()) {
+        return Err(JSError::TypeError(
+            "Object.hasOwn requires a non-nullish target".into(),
+        ));
+    }
+    object_has_own_property(vm, args)
+}
+
 /// Object.prototype.hasOwnProperty のネイティブ実装
-fn object_has_own_property(vm: &mut crate::vm::VM, mut args: Vec<JSValue>) -> JSResult<JSValue> {
-    if args.is_empty() {
-        return Err(JSError::TypeError(
-            "hasOwnProperty: missing receiver".to_string(),
-        ));
-    }
-    let receiver = args.remove(0);
-    if args.is_empty() {
-        return Err(JSError::TypeError(
-            "hasOwnProperty: missing property name".to_string(),
-        ));
-    }
-    let prop = args.remove(0);
-    let key = prop.to_string();
+fn object_has_own_property(vm: &mut crate::vm::VM, args: Vec<JSValue>) -> JSResult<JSValue> {
+    let mut args = args.into_iter();
+    let receiver = args.next().unwrap_or(JSValue::undefined());
+    let key = vm.to_property_key(args.next().unwrap_or(JSValue::undefined()))?;
 
     match receiver.kind() {
         JsValueKind::Object => {
@@ -368,12 +370,17 @@ fn object_has_own_property(vm: &mut crate::vm::VM, mut args: Vec<JSValue>) -> JS
         )),
         JsValueKind::String => {
             let value = receiver.as_string().unwrap();
-            let index = key.parse::<usize>().ok();
+            let index = key
+                .parse::<usize>()
+                .ok()
+                .filter(|index| index.to_string() == key);
             Ok(JSValue::from_bool(
                 key == "length" || index.is_some_and(|index| index < value.encode_utf16().count()),
             ))
         }
-        JsValueKind::Number | JsValueKind::Boolean => Ok(JSValue::from_bool(false)),
+        JsValueKind::Number | JsValueKind::BigInt | JsValueKind::Boolean => {
+            Ok(JSValue::from_bool(false))
+        }
         _ => Err(JSError::TypeError(format!(
             "hasOwnProperty: receiver is not an object ({})",
             receiver.type_of()
@@ -1074,6 +1081,8 @@ pub fn install(global: &Rc<RefCell<JSObject>>) {
         "setPrototypeOf".to_string(),
         JSValue::from_native_function(object_set_prototype_of),
     );
+
+    obj.define_property("hasOwn".to_string(), builtin_method(object_has_own));
 
     // Object.preventExtensions / isExtensible / seal / freeze
     obj.set(
