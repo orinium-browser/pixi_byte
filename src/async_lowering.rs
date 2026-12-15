@@ -1993,9 +1993,13 @@ fn lower_for_loop(
     let init = body[byte_at[tokens[for_at + 2].span.start]..byte_at[tokens[semis[0]].span.start]]
         .trim()
         .to_string();
-    let test = body[byte_at[tokens[semis[0]].span.end]..byte_at[tokens[semis[1]].span.start]]
-        .trim()
-        .to_string();
+    // An omitted condition (even with comments) never terminates the loop.
+    // Emitting an empty expression here would invalidate the entire script.
+    let test = if semis[1] == semis[0] + 1 {
+        "true"
+    } else {
+        body[byte_at[tokens[semis[0]].span.end]..byte_at[tokens[semis[1]].span.start]].trim()
+    };
     let update = body[byte_at[tokens[semis[1]].span.end]..byte_at[tokens[close_paren].span.start]]
         .trim()
         .to_string();
