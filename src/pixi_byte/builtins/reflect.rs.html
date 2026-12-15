@@ -88,7 +88,7 @@
 <a href=#88 id=88 data-nosnippet>88</a>}
 <a href=#89 id=89 data-nosnippet>89</a>
 <a href=#90 id=90 data-nosnippet>90</a><span class="kw">fn </span>property_key(value: <span class="kw-2">&amp;</span>JSValue) -&gt; String {
-<a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">match </span>value.as_string() {
+<a href=#91 id=91 data-nosnippet>91</a>    <span class="kw">match </span>value.as_string().or_else(|| value.symbol_key()) {
 <a href=#92 id=92 data-nosnippet>92</a>        <span class="prelude-val">Some</span>(string) =&gt; string.to_string(),
 <a href=#93 id=93 data-nosnippet>93</a>        <span class="prelude-val">None </span>=&gt; value.to_console_string(),
 <a href=#94 id=94 data-nosnippet>94</a>    }
