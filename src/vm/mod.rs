@@ -733,7 +733,7 @@ impl VM {
         let env = Rc::new(RefCell::new(Environment::with_outer(global_env)));
         self.frames.push(CallFrame {
             env,
-            this: JSValue::from_object(Rc::clone(&self.global_object)),
+            this: JSValue::undefined(),
             new_target: JSValue::undefined(),
             function_name: None,
             this_initialized: true,
