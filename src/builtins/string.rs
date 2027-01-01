@@ -417,7 +417,7 @@ fn string_match(vm: &mut VM, args: Vec<JSValue>) -> JSResult<JSValue> {
         }
         value => {
             let pattern = value.map(JSValue::to_string).unwrap_or_default();
-            let expression = regexp::create(&regex::escape(&pattern), "");
+            let expression = regexp::create(&pattern, "");
 
             match expression.kind() {
                 JsValueKind::Object => expression.as_object().unwrap().clone(),
