@@ -892,6 +892,10 @@ impl Lexer {
                     | TokenKind::Null
                     | TokenKind::Undefined
                     | TokenKind::Identifier(_)
+                    | TokenKind::Of
+                    | TokenKind::From
+                    | TokenKind::As
+                    | TokenKind::Async
                     | TokenKind::This
                     | TokenKind::RightParen
                     | TokenKind::RightBracket

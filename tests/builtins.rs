@@ -781,6 +781,14 @@ fn division_is_not_tokenized_as_a_regexp() {
     );
 }
 
+fn division_after_contextual_identifier_is_not_tokenized_as_a_regexp() {
+    let mut engine = JSEngine::new();
+    let result = engine
+        .eval("const of = 6; const from = 4; const as = 2; const async = 8; [of / 2, from / 2, as / 2, async / 2].join(',')")
+        .unwrap();
+    assert_eq!(result.to_string(), "3,2,1,4");
+}
+
 fn javascript_unicode_escapes_are_supported_in_regexp_literals() {
     let mut engine = JSEngine::new();
     let result = engine
@@ -1100,6 +1108,7 @@ fn suite_regexp_literal_1() {
     regexp_literals_support_flags_and_test();
     regexp_exec_returns_captures_and_match_index();
     division_is_not_tokenized_as_a_regexp();
+    division_after_contextual_identifier_is_not_tokenized_as_a_regexp();
 }
 
 #[test]
