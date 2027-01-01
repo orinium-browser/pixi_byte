@@ -1845,6 +1845,7 @@ pub fn rewrite_loop_abrupts(
     }
     let mut edits: Vec<(usize, usize, String)> = Vec::new();
     let mut enclosed: Vec<bool> = Vec::new();
+    let nested_bodies = nested_loop_body_ranges(tokens, range.clone());
     let mut has_break = false;
     let mut has_continue = false;
     let mut it = range.clone();
@@ -1859,7 +1860,11 @@ pub fn rewrite_loop_abrupts(
             TokenKind::Break | TokenKind::Continue => {
                 let is_break = matches!(tokens[index].kind, TokenKind::Break);
                 // Inside a nested loop/switch: owned there, keep as is.
-                if enclosed.iter().any(|open| *open) {
+                if enclosed.iter().any(|open| *open)
+                    || nested_bodies
+                        .iter()
+                        .any(|&(start, end)| index >= start && index <= end)
+                {
                     continue;
                 }
                 // Labeled break/continue: the label belongs to an outer
@@ -3203,29 +3208,50 @@ fn finish_if_lowering(
 /// A `break`/`continue` blocks the lowering only when it jumps out of the code
 /// that moves into a Promise callback. One that stays inside a nested loop or
 /// `switch` in the same block is safe.
+/// Token range owned by the body of the loop/switch at `index`.
+fn loop_body_token_range(tokens: &[Token], index: usize) -> Option<(usize, usize)> {
+    match tokens.get(index)?.kind {
+        TokenKind::For | TokenKind::While | TokenKind::Switch => {
+            let open = index + 1;
+            if !matches!(tokens.get(open)?.kind, TokenKind::LeftParen) {
+                return None;
+            }
+            let close = matching_paren(tokens, open)?;
+            let start = close + 1;
+            let end = loop_body_end(tokens, start)?;
+            Some((start, end))
+        }
+        TokenKind::Do => {
+            let start = index + 1;
+            let end = loop_body_end(tokens, start)?;
+            Some((start, end))
+        }
+        _ => None,
+    }
+}
+
+/// Body token ranges of the nested loops/switches inside `range`.
+fn nested_loop_body_ranges(tokens: &[Token], range: std::ops::Range<usize>) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    for index in range {
+        if matches!(
+            tokens[index].kind,
+            TokenKind::For | TokenKind::While | TokenKind::Do | TokenKind::Switch
+        ) && let Some(body) = loop_body_token_range(tokens, index)
+        {
+            ranges.push(body);
+        }
+    }
+    ranges
+}
+
 fn abrupt_escapes(tokens: &[Token], range: std::ops::Range<usize>) -> bool {
     // A `break`/`continue` escapes `range` when no enclosing loop or
     // `switch` inside the range owns it. Braced loop bodies are tracked
     // with a brace stack (`opens_loop_block`); an unbraced loop body
-    // (`for (...) if (c) { break; }`) owns every abrupt token up to its
-    // body end (`loop_body_end`), so those ends are collected first.
-    let mut body_ends: Vec<usize> = Vec::new();
-    for index in range.clone() {
-        match tokens[index].kind {
-            TokenKind::For | TokenKind::While | TokenKind::Do | TokenKind::Switch => {
-                let open = index + 1;
-                if matches!(
-                    tokens.get(open).map(|t| &t.kind),
-                    Some(TokenKind::LeftParen)
-                ) && let Some(close) = matching_paren(tokens, open)
-                    && let Some(end) = loop_body_end(tokens, close + 1)
-                {
-                    body_ends.push(end);
-                }
-            }
-            _ => {}
-        }
-    }
+    // (`for (...) if (c) { break; }`) owns the tokens from the start of its
+    // body through its body end (`loop_body_end`).
+    let nested_bodies = nested_loop_body_ranges(tokens, range.clone());
     let mut enclosed = Vec::new();
     for index in range {
         match &tokens[index].kind {
@@ -3235,7 +3261,9 @@ fn abrupt_escapes(tokens: &[Token], range: std::ops::Range<usize>) -> bool {
             }
             TokenKind::Break | TokenKind::Continue
                 if !enclosed.iter().any(|open| *open)
-                    && !body_ends.iter().any(|&end| index <= end) =>
+                    && !nested_bodies
+                        .iter()
+                        .any(|&(start, end)| index >= start && index <= end) =>
             {
                 return true;
             }

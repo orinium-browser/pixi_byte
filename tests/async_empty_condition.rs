@@ -43,3 +43,30 @@ fn async_loop_with_only_a_comment_as_condition_can_break() {
     engine.run_jobs().unwrap();
     assert_eq!(engine.eval("value").unwrap().to_string(), "3");
 }
+
+#[test]
+fn break_before_nested_unbraced_loop_keeps_both_breaks_valid() {
+    let src = r#"
+        async function collect() {
+            let out = [];
+            for (let i = 0; i < 5; i++) {
+                out.push(await Promise.resolve(i));
+                if (i === 3) break;
+                for (let j = 0; j < 3; j++)
+                    if (j === 0) out.push('a');
+                    else { out.push('b'); break; }
+            }
+            return out.join(',');
+        }
+        var value;
+        collect().then(v => { value = v; });
+    "#;
+    assert_ne!(lower_async_for_test(src), src);
+    let mut engine = JSEngine::new();
+    engine.eval(src).unwrap();
+    engine.run_jobs().unwrap();
+    assert_eq!(
+        engine.eval("value").unwrap().to_string(),
+        "0,a,b,1,a,b,2,a,b,3"
+    );
+}
