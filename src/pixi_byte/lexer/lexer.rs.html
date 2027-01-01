@@ -892,226 +892,230 @@
 <a href=#892 id=892 data-nosnippet>892</a>                    | TokenKind::Null
 <a href=#893 id=893 data-nosnippet>893</a>                    | TokenKind::Undefined
 <a href=#894 id=894 data-nosnippet>894</a>                    | TokenKind::Identifier(<span class="kw">_</span>)
-<a href=#895 id=895 data-nosnippet>895</a>                    | TokenKind::This
-<a href=#896 id=896 data-nosnippet>896</a>                    | TokenKind::RightParen
-<a href=#897 id=897 data-nosnippet>897</a>                    | TokenKind::RightBracket
-<a href=#898 id=898 data-nosnippet>898</a>                    | TokenKind::PlusPlus
-<a href=#899 id=899 data-nosnippet>899</a>                    | TokenKind::MinusMinus
-<a href=#900 id=900 data-nosnippet>900</a>            )
-<a href=#901 id=901 data-nosnippet>901</a>        )
-<a href=#902 id=902 data-nosnippet>902</a>    }
-<a href=#903 id=903 data-nosnippet>903</a>
-<a href=#904 id=904 data-nosnippet>904</a>    <span class="doccomment">/// 識別子・キーワードのスキャン
-<a href=#905 id=905 data-nosnippet>905</a>    </span><span class="kw">fn </span>scan_identifier(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; JSResult&lt;Token&gt; {
-<a href=#906 id=906 data-nosnippet>906</a>        <span class="kw">let </span>start = <span class="self">self</span>.position - <span class="number">1</span>;
-<a href=#907 id=907 data-nosnippet>907</a>        <span class="kw">let </span>start_line = <span class="self">self</span>.line;
-<a href=#908 id=908 data-nosnippet>908</a>        <span class="kw">let </span>start_column = <span class="self">self</span>.column - <span class="number">1</span>;
-<a href=#909 id=909 data-nosnippet>909</a>
-<a href=#910 id=910 data-nosnippet>910</a>        <span class="kw">let </span><span class="kw-2">mut </span>text = String::new();
-<a href=#911 id=911 data-nosnippet>911</a>        <span class="comment">// The character that triggered `scan_identifier` has already been
-<a href=#912 id=912 data-nosnippet>912</a>        // consumed by `next_token`. For a regular identifier character it
-<a href=#913 id=913 data-nosnippet>913</a>        // belongs to the identifier text; for a leading `\uXXXX` escape the
-<a href=#914 id=914 data-nosnippet>914</a>        // guard in `next_token` guaranteed a following `u` to consume.
-<a href=#915 id=915 data-nosnippet>915</a>        </span><span class="kw">let </span>first = <span class="self">self</span>.source[start];
-<a href=#916 id=916 data-nosnippet>916</a>        <span class="kw">if </span>first != <span class="string">'\\' </span>{
-<a href=#917 id=917 data-nosnippet>917</a>            text.push(first);
-<a href=#918 id=918 data-nosnippet>918</a>        } <span class="kw">else </span>{
-<a href=#919 id=919 data-nosnippet>919</a>            <span class="self">self</span>.advance(); <span class="comment">// 'u'
-<a href=#920 id=920 data-nosnippet>920</a>            </span><span class="kw">match </span><span class="self">self</span>.read_unicode_escape() {
-<a href=#921 id=921 data-nosnippet>921</a>                <span class="prelude-val">Some</span>(decoded) =&gt; text.push(decoded),
-<a href=#922 id=922 data-nosnippet>922</a>                <span class="prelude-val">None </span>=&gt; {
-<a href=#923 id=923 data-nosnippet>923</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(JSError::SyntaxError(
-<a href=#924 id=924 data-nosnippet>924</a>                        <span class="string">"invalid unicode escape in identifier"</span>.to_string(),
-<a href=#925 id=925 data-nosnippet>925</a>                        Span::new(start, <span class="self">self</span>.position, start_line, start_column),
-<a href=#926 id=926 data-nosnippet>926</a>                    ));
-<a href=#927 id=927 data-nosnippet>927</a>                }
-<a href=#928 id=928 data-nosnippet>928</a>            }
-<a href=#929 id=929 data-nosnippet>929</a>        }
-<a href=#930 id=930 data-nosnippet>930</a>
-<a href=#931 id=931 data-nosnippet>931</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
-<a href=#932 id=932 data-nosnippet>932</a>            <span class="kw">if </span>ch.is_alphanumeric() || ch == <span class="string">'_' </span>|| ch == <span class="string">'$' </span>{
-<a href=#933 id=933 data-nosnippet>933</a>                <span class="self">self</span>.advance();
-<a href=#934 id=934 data-nosnippet>934</a>                text.push(ch);
-<a href=#935 id=935 data-nosnippet>935</a>            } <span class="kw">else if </span>ch == <span class="string">'\\' </span>{
-<a href=#936 id=936 data-nosnippet>936</a>                <span class="comment">// `\uXXXX` unicode escape inside an identifier (e.g.
-<a href=#937 id=937 data-nosnippet>937</a>                // `M.id.\u0275prov` from Angular/Closure compilers).
-<a href=#938 id=938 data-nosnippet>938</a>                </span><span class="kw">if </span>!<span class="self">self</span>.match_char(<span class="string">'\\'</span>) || !<span class="self">self</span>.match_char(<span class="string">'u'</span>) {
-<a href=#939 id=939 data-nosnippet>939</a>                    <span class="kw">break</span>;
-<a href=#940 id=940 data-nosnippet>940</a>                }
-<a href=#941 id=941 data-nosnippet>941</a>                <span class="kw">match </span><span class="self">self</span>.read_unicode_escape() {
-<a href=#942 id=942 data-nosnippet>942</a>                    <span class="prelude-val">Some</span>(decoded) =&gt; text.push(decoded),
-<a href=#943 id=943 data-nosnippet>943</a>                    <span class="prelude-val">None </span>=&gt; <span class="kw">break</span>,
+<a href=#895 id=895 data-nosnippet>895</a>                    | TokenKind::Of
+<a href=#896 id=896 data-nosnippet>896</a>                    | TokenKind::From
+<a href=#897 id=897 data-nosnippet>897</a>                    | TokenKind::As
+<a href=#898 id=898 data-nosnippet>898</a>                    | TokenKind::Async
+<a href=#899 id=899 data-nosnippet>899</a>                    | TokenKind::This
+<a href=#900 id=900 data-nosnippet>900</a>                    | TokenKind::RightParen
+<a href=#901 id=901 data-nosnippet>901</a>                    | TokenKind::RightBracket
+<a href=#902 id=902 data-nosnippet>902</a>                    | TokenKind::PlusPlus
+<a href=#903 id=903 data-nosnippet>903</a>                    | TokenKind::MinusMinus
+<a href=#904 id=904 data-nosnippet>904</a>            )
+<a href=#905 id=905 data-nosnippet>905</a>        )
+<a href=#906 id=906 data-nosnippet>906</a>    }
+<a href=#907 id=907 data-nosnippet>907</a>
+<a href=#908 id=908 data-nosnippet>908</a>    <span class="doccomment">/// 識別子・キーワードのスキャン
+<a href=#909 id=909 data-nosnippet>909</a>    </span><span class="kw">fn </span>scan_identifier(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; JSResult&lt;Token&gt; {
+<a href=#910 id=910 data-nosnippet>910</a>        <span class="kw">let </span>start = <span class="self">self</span>.position - <span class="number">1</span>;
+<a href=#911 id=911 data-nosnippet>911</a>        <span class="kw">let </span>start_line = <span class="self">self</span>.line;
+<a href=#912 id=912 data-nosnippet>912</a>        <span class="kw">let </span>start_column = <span class="self">self</span>.column - <span class="number">1</span>;
+<a href=#913 id=913 data-nosnippet>913</a>
+<a href=#914 id=914 data-nosnippet>914</a>        <span class="kw">let </span><span class="kw-2">mut </span>text = String::new();
+<a href=#915 id=915 data-nosnippet>915</a>        <span class="comment">// The character that triggered `scan_identifier` has already been
+<a href=#916 id=916 data-nosnippet>916</a>        // consumed by `next_token`. For a regular identifier character it
+<a href=#917 id=917 data-nosnippet>917</a>        // belongs to the identifier text; for a leading `\uXXXX` escape the
+<a href=#918 id=918 data-nosnippet>918</a>        // guard in `next_token` guaranteed a following `u` to consume.
+<a href=#919 id=919 data-nosnippet>919</a>        </span><span class="kw">let </span>first = <span class="self">self</span>.source[start];
+<a href=#920 id=920 data-nosnippet>920</a>        <span class="kw">if </span>first != <span class="string">'\\' </span>{
+<a href=#921 id=921 data-nosnippet>921</a>            text.push(first);
+<a href=#922 id=922 data-nosnippet>922</a>        } <span class="kw">else </span>{
+<a href=#923 id=923 data-nosnippet>923</a>            <span class="self">self</span>.advance(); <span class="comment">// 'u'
+<a href=#924 id=924 data-nosnippet>924</a>            </span><span class="kw">match </span><span class="self">self</span>.read_unicode_escape() {
+<a href=#925 id=925 data-nosnippet>925</a>                <span class="prelude-val">Some</span>(decoded) =&gt; text.push(decoded),
+<a href=#926 id=926 data-nosnippet>926</a>                <span class="prelude-val">None </span>=&gt; {
+<a href=#927 id=927 data-nosnippet>927</a>                    <span class="kw">return </span><span class="prelude-val">Err</span>(JSError::SyntaxError(
+<a href=#928 id=928 data-nosnippet>928</a>                        <span class="string">"invalid unicode escape in identifier"</span>.to_string(),
+<a href=#929 id=929 data-nosnippet>929</a>                        Span::new(start, <span class="self">self</span>.position, start_line, start_column),
+<a href=#930 id=930 data-nosnippet>930</a>                    ));
+<a href=#931 id=931 data-nosnippet>931</a>                }
+<a href=#932 id=932 data-nosnippet>932</a>            }
+<a href=#933 id=933 data-nosnippet>933</a>        }
+<a href=#934 id=934 data-nosnippet>934</a>
+<a href=#935 id=935 data-nosnippet>935</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
+<a href=#936 id=936 data-nosnippet>936</a>            <span class="kw">if </span>ch.is_alphanumeric() || ch == <span class="string">'_' </span>|| ch == <span class="string">'$' </span>{
+<a href=#937 id=937 data-nosnippet>937</a>                <span class="self">self</span>.advance();
+<a href=#938 id=938 data-nosnippet>938</a>                text.push(ch);
+<a href=#939 id=939 data-nosnippet>939</a>            } <span class="kw">else if </span>ch == <span class="string">'\\' </span>{
+<a href=#940 id=940 data-nosnippet>940</a>                <span class="comment">// `\uXXXX` unicode escape inside an identifier (e.g.
+<a href=#941 id=941 data-nosnippet>941</a>                // `M.id.\u0275prov` from Angular/Closure compilers).
+<a href=#942 id=942 data-nosnippet>942</a>                </span><span class="kw">if </span>!<span class="self">self</span>.match_char(<span class="string">'\\'</span>) || !<span class="self">self</span>.match_char(<span class="string">'u'</span>) {
+<a href=#943 id=943 data-nosnippet>943</a>                    <span class="kw">break</span>;
 <a href=#944 id=944 data-nosnippet>944</a>                }
-<a href=#945 id=945 data-nosnippet>945</a>            } <span class="kw">else </span>{
-<a href=#946 id=946 data-nosnippet>946</a>                <span class="kw">break</span>;
-<a href=#947 id=947 data-nosnippet>947</a>            }
-<a href=#948 id=948 data-nosnippet>948</a>        }
-<a href=#949 id=949 data-nosnippet>949</a>        <span class="kw">let </span>kind = <span class="kw">match </span>text.as_str() {
-<a href=#950 id=950 data-nosnippet>950</a>            <span class="string">"let" </span>=&gt; TokenKind::Let,
-<a href=#951 id=951 data-nosnippet>951</a>            <span class="string">"const" </span>=&gt; TokenKind::Const,
-<a href=#952 id=952 data-nosnippet>952</a>            <span class="string">"var" </span>=&gt; TokenKind::Var,
-<a href=#953 id=953 data-nosnippet>953</a>            <span class="string">"function" </span>=&gt; TokenKind::Function,
-<a href=#954 id=954 data-nosnippet>954</a>            <span class="string">"return" </span>=&gt; TokenKind::Return,
-<a href=#955 id=955 data-nosnippet>955</a>            <span class="string">"if" </span>=&gt; TokenKind::If,
-<a href=#956 id=956 data-nosnippet>956</a>            <span class="string">"else" </span>=&gt; TokenKind::Else,
-<a href=#957 id=957 data-nosnippet>957</a>            <span class="string">"for" </span>=&gt; TokenKind::For,
-<a href=#958 id=958 data-nosnippet>958</a>            <span class="string">"while" </span>=&gt; TokenKind::While,
-<a href=#959 id=959 data-nosnippet>959</a>            <span class="string">"do" </span>=&gt; TokenKind::Do,
-<a href=#960 id=960 data-nosnippet>960</a>            <span class="string">"break" </span>=&gt; TokenKind::Break,
-<a href=#961 id=961 data-nosnippet>961</a>            <span class="string">"continue" </span>=&gt; TokenKind::Continue,
-<a href=#962 id=962 data-nosnippet>962</a>            <span class="string">"switch" </span>=&gt; TokenKind::Switch,
-<a href=#963 id=963 data-nosnippet>963</a>            <span class="string">"case" </span>=&gt; TokenKind::Case,
-<a href=#964 id=964 data-nosnippet>964</a>            <span class="string">"default" </span>=&gt; TokenKind::Default,
-<a href=#965 id=965 data-nosnippet>965</a>            <span class="string">"class" </span>=&gt; TokenKind::Class,
-<a href=#966 id=966 data-nosnippet>966</a>            <span class="string">"new" </span>=&gt; TokenKind::New,
-<a href=#967 id=967 data-nosnippet>967</a>            <span class="string">"this" </span>=&gt; TokenKind::This,
-<a href=#968 id=968 data-nosnippet>968</a>            <span class="string">"super" </span>=&gt; TokenKind::Super,
-<a href=#969 id=969 data-nosnippet>969</a>            <span class="string">"with" </span>=&gt; TokenKind::With,
-<a href=#970 id=970 data-nosnippet>970</a>            <span class="string">"debugger" </span>=&gt; TokenKind::Debugger,
-<a href=#971 id=971 data-nosnippet>971</a>            <span class="string">"import" </span>=&gt; TokenKind::Import,
-<a href=#972 id=972 data-nosnippet>972</a>            <span class="string">"export" </span>=&gt; TokenKind::Export,
-<a href=#973 id=973 data-nosnippet>973</a>            <span class="string">"from" </span>=&gt; TokenKind::From,
-<a href=#974 id=974 data-nosnippet>974</a>            <span class="string">"as" </span>=&gt; TokenKind::As,
-<a href=#975 id=975 data-nosnippet>975</a>            <span class="string">"async" </span>=&gt; TokenKind::Async,
-<a href=#976 id=976 data-nosnippet>976</a>            <span class="string">"await" </span>=&gt; TokenKind::Await,
-<a href=#977 id=977 data-nosnippet>977</a>            <span class="string">"try" </span>=&gt; TokenKind::Try,
-<a href=#978 id=978 data-nosnippet>978</a>            <span class="string">"catch" </span>=&gt; TokenKind::Catch,
-<a href=#979 id=979 data-nosnippet>979</a>            <span class="string">"finally" </span>=&gt; TokenKind::Finally,
-<a href=#980 id=980 data-nosnippet>980</a>            <span class="string">"throw" </span>=&gt; TokenKind::Throw,
-<a href=#981 id=981 data-nosnippet>981</a>            <span class="string">"typeof" </span>=&gt; TokenKind::Typeof,
-<a href=#982 id=982 data-nosnippet>982</a>            <span class="string">"delete" </span>=&gt; TokenKind::Delete,
-<a href=#983 id=983 data-nosnippet>983</a>            <span class="string">"void" </span>=&gt; TokenKind::Void,
-<a href=#984 id=984 data-nosnippet>984</a>            <span class="string">"in" </span>=&gt; TokenKind::In,
-<a href=#985 id=985 data-nosnippet>985</a>            <span class="string">"of" </span>=&gt; TokenKind::Of,
-<a href=#986 id=986 data-nosnippet>986</a>            <span class="string">"instanceof" </span>=&gt; TokenKind::Instanceof,
-<a href=#987 id=987 data-nosnippet>987</a>            <span class="string">"true" </span>=&gt; TokenKind::True,
-<a href=#988 id=988 data-nosnippet>988</a>            <span class="string">"false" </span>=&gt; TokenKind::False,
-<a href=#989 id=989 data-nosnippet>989</a>            <span class="string">"null" </span>=&gt; TokenKind::Null,
-<a href=#990 id=990 data-nosnippet>990</a>            <span class="string">"undefined" </span>=&gt; TokenKind::Undefined,
-<a href=#991 id=991 data-nosnippet>991</a>            <span class="kw">_ </span>=&gt; TokenKind::Identifier(text),
-<a href=#992 id=992 data-nosnippet>992</a>        };
-<a href=#993 id=993 data-nosnippet>993</a>
-<a href=#994 id=994 data-nosnippet>994</a>        <span class="kw">let </span>span = Span::new(start, <span class="self">self</span>.position, start_line, start_column);
-<a href=#995 id=995 data-nosnippet>995</a>        <span class="prelude-val">Ok</span>(Token::new(kind, span))
-<a href=#996 id=996 data-nosnippet>996</a>    }
+<a href=#945 id=945 data-nosnippet>945</a>                <span class="kw">match </span><span class="self">self</span>.read_unicode_escape() {
+<a href=#946 id=946 data-nosnippet>946</a>                    <span class="prelude-val">Some</span>(decoded) =&gt; text.push(decoded),
+<a href=#947 id=947 data-nosnippet>947</a>                    <span class="prelude-val">None </span>=&gt; <span class="kw">break</span>,
+<a href=#948 id=948 data-nosnippet>948</a>                }
+<a href=#949 id=949 data-nosnippet>949</a>            } <span class="kw">else </span>{
+<a href=#950 id=950 data-nosnippet>950</a>                <span class="kw">break</span>;
+<a href=#951 id=951 data-nosnippet>951</a>            }
+<a href=#952 id=952 data-nosnippet>952</a>        }
+<a href=#953 id=953 data-nosnippet>953</a>        <span class="kw">let </span>kind = <span class="kw">match </span>text.as_str() {
+<a href=#954 id=954 data-nosnippet>954</a>            <span class="string">"let" </span>=&gt; TokenKind::Let,
+<a href=#955 id=955 data-nosnippet>955</a>            <span class="string">"const" </span>=&gt; TokenKind::Const,
+<a href=#956 id=956 data-nosnippet>956</a>            <span class="string">"var" </span>=&gt; TokenKind::Var,
+<a href=#957 id=957 data-nosnippet>957</a>            <span class="string">"function" </span>=&gt; TokenKind::Function,
+<a href=#958 id=958 data-nosnippet>958</a>            <span class="string">"return" </span>=&gt; TokenKind::Return,
+<a href=#959 id=959 data-nosnippet>959</a>            <span class="string">"if" </span>=&gt; TokenKind::If,
+<a href=#960 id=960 data-nosnippet>960</a>            <span class="string">"else" </span>=&gt; TokenKind::Else,
+<a href=#961 id=961 data-nosnippet>961</a>            <span class="string">"for" </span>=&gt; TokenKind::For,
+<a href=#962 id=962 data-nosnippet>962</a>            <span class="string">"while" </span>=&gt; TokenKind::While,
+<a href=#963 id=963 data-nosnippet>963</a>            <span class="string">"do" </span>=&gt; TokenKind::Do,
+<a href=#964 id=964 data-nosnippet>964</a>            <span class="string">"break" </span>=&gt; TokenKind::Break,
+<a href=#965 id=965 data-nosnippet>965</a>            <span class="string">"continue" </span>=&gt; TokenKind::Continue,
+<a href=#966 id=966 data-nosnippet>966</a>            <span class="string">"switch" </span>=&gt; TokenKind::Switch,
+<a href=#967 id=967 data-nosnippet>967</a>            <span class="string">"case" </span>=&gt; TokenKind::Case,
+<a href=#968 id=968 data-nosnippet>968</a>            <span class="string">"default" </span>=&gt; TokenKind::Default,
+<a href=#969 id=969 data-nosnippet>969</a>            <span class="string">"class" </span>=&gt; TokenKind::Class,
+<a href=#970 id=970 data-nosnippet>970</a>            <span class="string">"new" </span>=&gt; TokenKind::New,
+<a href=#971 id=971 data-nosnippet>971</a>            <span class="string">"this" </span>=&gt; TokenKind::This,
+<a href=#972 id=972 data-nosnippet>972</a>            <span class="string">"super" </span>=&gt; TokenKind::Super,
+<a href=#973 id=973 data-nosnippet>973</a>            <span class="string">"with" </span>=&gt; TokenKind::With,
+<a href=#974 id=974 data-nosnippet>974</a>            <span class="string">"debugger" </span>=&gt; TokenKind::Debugger,
+<a href=#975 id=975 data-nosnippet>975</a>            <span class="string">"import" </span>=&gt; TokenKind::Import,
+<a href=#976 id=976 data-nosnippet>976</a>            <span class="string">"export" </span>=&gt; TokenKind::Export,
+<a href=#977 id=977 data-nosnippet>977</a>            <span class="string">"from" </span>=&gt; TokenKind::From,
+<a href=#978 id=978 data-nosnippet>978</a>            <span class="string">"as" </span>=&gt; TokenKind::As,
+<a href=#979 id=979 data-nosnippet>979</a>            <span class="string">"async" </span>=&gt; TokenKind::Async,
+<a href=#980 id=980 data-nosnippet>980</a>            <span class="string">"await" </span>=&gt; TokenKind::Await,
+<a href=#981 id=981 data-nosnippet>981</a>            <span class="string">"try" </span>=&gt; TokenKind::Try,
+<a href=#982 id=982 data-nosnippet>982</a>            <span class="string">"catch" </span>=&gt; TokenKind::Catch,
+<a href=#983 id=983 data-nosnippet>983</a>            <span class="string">"finally" </span>=&gt; TokenKind::Finally,
+<a href=#984 id=984 data-nosnippet>984</a>            <span class="string">"throw" </span>=&gt; TokenKind::Throw,
+<a href=#985 id=985 data-nosnippet>985</a>            <span class="string">"typeof" </span>=&gt; TokenKind::Typeof,
+<a href=#986 id=986 data-nosnippet>986</a>            <span class="string">"delete" </span>=&gt; TokenKind::Delete,
+<a href=#987 id=987 data-nosnippet>987</a>            <span class="string">"void" </span>=&gt; TokenKind::Void,
+<a href=#988 id=988 data-nosnippet>988</a>            <span class="string">"in" </span>=&gt; TokenKind::In,
+<a href=#989 id=989 data-nosnippet>989</a>            <span class="string">"of" </span>=&gt; TokenKind::Of,
+<a href=#990 id=990 data-nosnippet>990</a>            <span class="string">"instanceof" </span>=&gt; TokenKind::Instanceof,
+<a href=#991 id=991 data-nosnippet>991</a>            <span class="string">"true" </span>=&gt; TokenKind::True,
+<a href=#992 id=992 data-nosnippet>992</a>            <span class="string">"false" </span>=&gt; TokenKind::False,
+<a href=#993 id=993 data-nosnippet>993</a>            <span class="string">"null" </span>=&gt; TokenKind::Null,
+<a href=#994 id=994 data-nosnippet>994</a>            <span class="string">"undefined" </span>=&gt; TokenKind::Undefined,
+<a href=#995 id=995 data-nosnippet>995</a>            <span class="kw">_ </span>=&gt; TokenKind::Identifier(text),
+<a href=#996 id=996 data-nosnippet>996</a>        };
 <a href=#997 id=997 data-nosnippet>997</a>
-<a href=#998 id=998 data-nosnippet>998</a>    <span class="doccomment">/// 空白文字のスキップ
-<a href=#999 id=999 data-nosnippet>999</a>    </span><span class="kw">fn </span>skip_whitespace(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#1000 id=1000 data-nosnippet>1000</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
-<a href=#1001 id=1001 data-nosnippet>1001</a>            <span class="kw">if </span>ch.is_whitespace() {
-<a href=#1002 id=1002 data-nosnippet>1002</a>                <span class="self">self</span>.advance();
-<a href=#1003 id=1003 data-nosnippet>1003</a>            } <span class="kw">else </span>{
-<a href=#1004 id=1004 data-nosnippet>1004</a>                <span class="kw">break</span>;
-<a href=#1005 id=1005 data-nosnippet>1005</a>            }
-<a href=#1006 id=1006 data-nosnippet>1006</a>        }
-<a href=#1007 id=1007 data-nosnippet>1007</a>    }
-<a href=#1008 id=1008 data-nosnippet>1008</a>
-<a href=#1009 id=1009 data-nosnippet>1009</a>    <span class="doccomment">/// 行コメントのスキップ
-<a href=#1010 id=1010 data-nosnippet>1010</a>    </span><span class="kw">fn </span>skip_line_comment(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
-<a href=#1011 id=1011 data-nosnippet>1011</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
-<a href=#1012 id=1012 data-nosnippet>1012</a>            <span class="self">self</span>.advance();
-<a href=#1013 id=1013 data-nosnippet>1013</a>            <span class="kw">if </span>ch == <span class="string">'\n' </span>{
-<a href=#1014 id=1014 data-nosnippet>1014</a>                <span class="self">self</span>.skip_whitespace();
-<a href=#1015 id=1015 data-nosnippet>1015</a>                <span class="kw">break</span>;
-<a href=#1016 id=1016 data-nosnippet>1016</a>            }
-<a href=#1017 id=1017 data-nosnippet>1017</a>        }
-<a href=#1018 id=1018 data-nosnippet>1018</a>    }
-<a href=#1019 id=1019 data-nosnippet>1019</a>
-<a href=#1020 id=1020 data-nosnippet>1020</a>    <span class="doccomment">/// ブロックコメントのスキップ
-<a href=#1021 id=1021 data-nosnippet>1021</a>    </span><span class="kw">fn </span>skip_block_comment(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; JSResult&lt;()&gt; {
-<a href=#1022 id=1022 data-nosnippet>1022</a>        <span class="kw">let </span>start = <span class="self">self</span>.position - <span class="number">1</span>;
-<a href=#1023 id=1023 data-nosnippet>1023</a>        <span class="kw">let </span>start_line = <span class="self">self</span>.line;
-<a href=#1024 id=1024 data-nosnippet>1024</a>        <span class="kw">let </span>start_column = <span class="self">self</span>.column - <span class="number">1</span>;
-<a href=#1025 id=1025 data-nosnippet>1025</a>
-<a href=#1026 id=1026 data-nosnippet>1026</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
-<a href=#1027 id=1027 data-nosnippet>1027</a>            <span class="kw">if </span>ch == <span class="string">'*' </span>&amp;&amp; <span class="self">self</span>.peek_ahead(<span class="number">1</span>) == <span class="prelude-val">Some</span>(<span class="string">'/'</span>) {
-<a href=#1028 id=1028 data-nosnippet>1028</a>                <span class="self">self</span>.advance();
-<a href=#1029 id=1029 data-nosnippet>1029</a>                <span class="self">self</span>.advance();
-<a href=#1030 id=1030 data-nosnippet>1030</a>                <span class="self">self</span>.skip_whitespace();
-<a href=#1031 id=1031 data-nosnippet>1031</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(());
-<a href=#1032 id=1032 data-nosnippet>1032</a>            }
-<a href=#1033 id=1033 data-nosnippet>1033</a>            <span class="self">self</span>.advance();
-<a href=#1034 id=1034 data-nosnippet>1034</a>        }
-<a href=#1035 id=1035 data-nosnippet>1035</a>
-<a href=#1036 id=1036 data-nosnippet>1036</a>        <span class="prelude-val">Err</span>(JSError::SyntaxError(
-<a href=#1037 id=1037 data-nosnippet>1037</a>            <span class="string">"Unterminated block comment"</span>.to_string(),
-<a href=#1038 id=1038 data-nosnippet>1038</a>            Span::new(start, <span class="self">self</span>.position, start_line, start_column),
-<a href=#1039 id=1039 data-nosnippet>1039</a>        ))
-<a href=#1040 id=1040 data-nosnippet>1040</a>    }
-<a href=#1041 id=1041 data-nosnippet>1041</a>
-<a href=#1042 id=1042 data-nosnippet>1042</a>    <span class="doccomment">/// 次の文字を取得して位置を進める
-<a href=#1043 id=1043 data-nosnippet>1043</a>    </span><span class="kw">fn </span>advance(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; char {
-<a href=#1044 id=1044 data-nosnippet>1044</a>        <span class="kw">let </span>ch = <span class="self">self</span>.source[<span class="self">self</span>.position];
-<a href=#1045 id=1045 data-nosnippet>1045</a>        <span class="self">self</span>.position += <span class="number">1</span>;
-<a href=#1046 id=1046 data-nosnippet>1046</a>
-<a href=#1047 id=1047 data-nosnippet>1047</a>        <span class="kw">if </span>ch == <span class="string">'\n' </span>{
-<a href=#1048 id=1048 data-nosnippet>1048</a>            <span class="self">self</span>.line += <span class="number">1</span>;
-<a href=#1049 id=1049 data-nosnippet>1049</a>            <span class="self">self</span>.column = <span class="number">1</span>;
-<a href=#1050 id=1050 data-nosnippet>1050</a>        } <span class="kw">else </span>{
-<a href=#1051 id=1051 data-nosnippet>1051</a>            <span class="self">self</span>.column += <span class="number">1</span>;
-<a href=#1052 id=1052 data-nosnippet>1052</a>        }
-<a href=#1053 id=1053 data-nosnippet>1053</a>
-<a href=#1054 id=1054 data-nosnippet>1054</a>        ch
-<a href=#1055 id=1055 data-nosnippet>1055</a>    }
-<a href=#1056 id=1056 data-nosnippet>1056</a>
-<a href=#1057 id=1057 data-nosnippet>1057</a>    <span class="doccomment">/// 次の文字を覗き見る
-<a href=#1058 id=1058 data-nosnippet>1058</a>    </span><span class="kw">fn </span>peek(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;char&gt; {
-<a href=#1059 id=1059 data-nosnippet>1059</a>        <span class="kw">if </span><span class="self">self</span>.is_at_end() {
-<a href=#1060 id=1060 data-nosnippet>1060</a>            <span class="prelude-val">None
-<a href=#1061 id=1061 data-nosnippet>1061</a>        </span>} <span class="kw">else </span>{
-<a href=#1062 id=1062 data-nosnippet>1062</a>            <span class="prelude-val">Some</span>(<span class="self">self</span>.source[<span class="self">self</span>.position])
-<a href=#1063 id=1063 data-nosnippet>1063</a>        }
-<a href=#1064 id=1064 data-nosnippet>1064</a>    }
-<a href=#1065 id=1065 data-nosnippet>1065</a>
-<a href=#1066 id=1066 data-nosnippet>1066</a>    <span class="doccomment">/// n文字先を覗き見る（ｷｬｰ！ﾍﾝﾀｲ！）
-<a href=#1067 id=1067 data-nosnippet>1067</a>    </span><span class="kw">fn </span>peek_ahead(<span class="kw-2">&amp;</span><span class="self">self</span>, n: usize) -&gt; <span class="prelude-ty">Option</span>&lt;char&gt; {
-<a href=#1068 id=1068 data-nosnippet>1068</a>        <span class="kw">let </span>pos = <span class="self">self</span>.position + n;
-<a href=#1069 id=1069 data-nosnippet>1069</a>        <span class="kw">if </span>pos &gt;= <span class="self">self</span>.source.len() {
-<a href=#1070 id=1070 data-nosnippet>1070</a>            <span class="prelude-val">None
-<a href=#1071 id=1071 data-nosnippet>1071</a>        </span>} <span class="kw">else </span>{
-<a href=#1072 id=1072 data-nosnippet>1072</a>            <span class="prelude-val">Some</span>(<span class="self">self</span>.source[pos])
-<a href=#1073 id=1073 data-nosnippet>1073</a>        }
-<a href=#1074 id=1074 data-nosnippet>1074</a>    }
-<a href=#1075 id=1075 data-nosnippet>1075</a>
-<a href=#1076 id=1076 data-nosnippet>1076</a>    <span class="doccomment">/// 期待する文字と一致する場合に位置を進める
-<a href=#1077 id=1077 data-nosnippet>1077</a>    </span><span class="kw">fn </span>match_char(<span class="kw-2">&amp;mut </span><span class="self">self</span>, expected: char) -&gt; bool {
-<a href=#1078 id=1078 data-nosnippet>1078</a>        <span class="kw">if </span><span class="self">self</span>.peek() == <span class="prelude-val">Some</span>(expected) {
-<a href=#1079 id=1079 data-nosnippet>1079</a>            <span class="self">self</span>.advance();
-<a href=#1080 id=1080 data-nosnippet>1080</a>            <span class="bool-val">true
-<a href=#1081 id=1081 data-nosnippet>1081</a>        </span>} <span class="kw">else </span>{
-<a href=#1082 id=1082 data-nosnippet>1082</a>            <span class="bool-val">false
-<a href=#1083 id=1083 data-nosnippet>1083</a>        </span>}
-<a href=#1084 id=1084 data-nosnippet>1084</a>    }
-<a href=#1085 id=1085 data-nosnippet>1085</a>
-<a href=#1086 id=1086 data-nosnippet>1086</a>    <span class="doccomment">/// `u` の直後から4桁の16進数を読み取り、対応する文字を返す。
-<a href=#1087 id=1087 data-nosnippet>1087</a>    /// 呼び出し側が `\` と `u` を消費済みであることに依存する。
-<a href=#1088 id=1088 data-nosnippet>1088</a>    </span><span class="kw">fn </span>read_unicode_escape(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;char&gt; {
-<a href=#1089 id=1089 data-nosnippet>1089</a>        <span class="kw">let </span><span class="kw-2">mut </span>code = <span class="number">0u32</span>;
-<a href=#1090 id=1090 data-nosnippet>1090</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">4 </span>{
-<a href=#1091 id=1091 data-nosnippet>1091</a>            <span class="kw">let </span>h = <span class="self">self</span>.peek()<span class="question-mark">?</span>.to_digit(<span class="number">16</span>)<span class="question-mark">?</span>;
-<a href=#1092 id=1092 data-nosnippet>1092</a>            <span class="self">self</span>.advance();
-<a href=#1093 id=1093 data-nosnippet>1093</a>            code = code * <span class="number">16 </span>+ h;
-<a href=#1094 id=1094 data-nosnippet>1094</a>        }
-<a href=#1095 id=1095 data-nosnippet>1095</a>        <span class="prelude-val">Some</span>(char::from_u32(code).unwrap_or(<span class="string">'\u{FFFD}'</span>))
-<a href=#1096 id=1096 data-nosnippet>1096</a>    }
-<a href=#1097 id=1097 data-nosnippet>1097</a>
-<a href=#1098 id=1098 data-nosnippet>1098</a>    <span class="doccomment">/// ソースコードの終端に達しているか
-<a href=#1099 id=1099 data-nosnippet>1099</a>    </span><span class="kw">fn </span>is_at_end(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
-<a href=#1100 id=1100 data-nosnippet>1100</a>        <span class="self">self</span>.position &gt;= <span class="self">self</span>.source.len()
-<a href=#1101 id=1101 data-nosnippet>1101</a>    }
-<a href=#1102 id=1102 data-nosnippet>1102</a>
-<a href=#1103 id=1103 data-nosnippet>1103</a>    <span class="doccomment">/// 現在の位置のSpanを取得
-<a href=#1104 id=1104 data-nosnippet>1104</a>    </span><span class="kw">fn </span>current_span(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Span {
-<a href=#1105 id=1105 data-nosnippet>1105</a>        Span::new(<span class="self">self</span>.position, <span class="self">self</span>.position, <span class="self">self</span>.line, <span class="self">self</span>.column)
-<a href=#1106 id=1106 data-nosnippet>1106</a>    }
-<a href=#1107 id=1107 data-nosnippet>1107</a>}
-<a href=#1108 id=1108 data-nosnippet>1108</a>
-<a href=#1109 id=1109 data-nosnippet>1109</a><span class="doccomment">/// `/` が現在の値式の続き (除算) であるか、正規表現/コメントの開始かを
-<a href=#1110 id=1110 data-nosnippet>1110</a>/// 直前の文字から判定する。値の終端になりうる文字の直後は除算。
-<a href=#1111 id=1111 data-nosnippet>1111</a></span><span class="kw">fn </span>is_slash_continuation(prev: char) -&gt; bool {
-<a href=#1112 id=1112 data-nosnippet>1112</a>    prev.is_ascii_alphanumeric()
-<a href=#1113 id=1113 data-nosnippet>1113</a>        || prev == <span class="string">'_'
-<a href=#1114 id=1114 data-nosnippet>1114</a>        </span>|| prev == <span class="string">'$'
-<a href=#1115 id=1115 data-nosnippet>1115</a>        </span>|| <span class="macro">matches!</span>(prev, <span class="string">')' </span>| <span class="string">']' </span>| <span class="string">'}' </span>| <span class="string">'\'' </span>| <span class="string">'"' </span>| <span class="string">'`' </span>| <span class="string">'.'</span>)
-<a href=#1116 id=1116 data-nosnippet>1116</a>}
+<a href=#998 id=998 data-nosnippet>998</a>        <span class="kw">let </span>span = Span::new(start, <span class="self">self</span>.position, start_line, start_column);
+<a href=#999 id=999 data-nosnippet>999</a>        <span class="prelude-val">Ok</span>(Token::new(kind, span))
+<a href=#1000 id=1000 data-nosnippet>1000</a>    }
+<a href=#1001 id=1001 data-nosnippet>1001</a>
+<a href=#1002 id=1002 data-nosnippet>1002</a>    <span class="doccomment">/// 空白文字のスキップ
+<a href=#1003 id=1003 data-nosnippet>1003</a>    </span><span class="kw">fn </span>skip_whitespace(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#1004 id=1004 data-nosnippet>1004</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
+<a href=#1005 id=1005 data-nosnippet>1005</a>            <span class="kw">if </span>ch.is_whitespace() {
+<a href=#1006 id=1006 data-nosnippet>1006</a>                <span class="self">self</span>.advance();
+<a href=#1007 id=1007 data-nosnippet>1007</a>            } <span class="kw">else </span>{
+<a href=#1008 id=1008 data-nosnippet>1008</a>                <span class="kw">break</span>;
+<a href=#1009 id=1009 data-nosnippet>1009</a>            }
+<a href=#1010 id=1010 data-nosnippet>1010</a>        }
+<a href=#1011 id=1011 data-nosnippet>1011</a>    }
+<a href=#1012 id=1012 data-nosnippet>1012</a>
+<a href=#1013 id=1013 data-nosnippet>1013</a>    <span class="doccomment">/// 行コメントのスキップ
+<a href=#1014 id=1014 data-nosnippet>1014</a>    </span><span class="kw">fn </span>skip_line_comment(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#1015 id=1015 data-nosnippet>1015</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
+<a href=#1016 id=1016 data-nosnippet>1016</a>            <span class="self">self</span>.advance();
+<a href=#1017 id=1017 data-nosnippet>1017</a>            <span class="kw">if </span>ch == <span class="string">'\n' </span>{
+<a href=#1018 id=1018 data-nosnippet>1018</a>                <span class="self">self</span>.skip_whitespace();
+<a href=#1019 id=1019 data-nosnippet>1019</a>                <span class="kw">break</span>;
+<a href=#1020 id=1020 data-nosnippet>1020</a>            }
+<a href=#1021 id=1021 data-nosnippet>1021</a>        }
+<a href=#1022 id=1022 data-nosnippet>1022</a>    }
+<a href=#1023 id=1023 data-nosnippet>1023</a>
+<a href=#1024 id=1024 data-nosnippet>1024</a>    <span class="doccomment">/// ブロックコメントのスキップ
+<a href=#1025 id=1025 data-nosnippet>1025</a>    </span><span class="kw">fn </span>skip_block_comment(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; JSResult&lt;()&gt; {
+<a href=#1026 id=1026 data-nosnippet>1026</a>        <span class="kw">let </span>start = <span class="self">self</span>.position - <span class="number">1</span>;
+<a href=#1027 id=1027 data-nosnippet>1027</a>        <span class="kw">let </span>start_line = <span class="self">self</span>.line;
+<a href=#1028 id=1028 data-nosnippet>1028</a>        <span class="kw">let </span>start_column = <span class="self">self</span>.column - <span class="number">1</span>;
+<a href=#1029 id=1029 data-nosnippet>1029</a>
+<a href=#1030 id=1030 data-nosnippet>1030</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(ch) = <span class="self">self</span>.peek() {
+<a href=#1031 id=1031 data-nosnippet>1031</a>            <span class="kw">if </span>ch == <span class="string">'*' </span>&amp;&amp; <span class="self">self</span>.peek_ahead(<span class="number">1</span>) == <span class="prelude-val">Some</span>(<span class="string">'/'</span>) {
+<a href=#1032 id=1032 data-nosnippet>1032</a>                <span class="self">self</span>.advance();
+<a href=#1033 id=1033 data-nosnippet>1033</a>                <span class="self">self</span>.advance();
+<a href=#1034 id=1034 data-nosnippet>1034</a>                <span class="self">self</span>.skip_whitespace();
+<a href=#1035 id=1035 data-nosnippet>1035</a>                <span class="kw">return </span><span class="prelude-val">Ok</span>(());
+<a href=#1036 id=1036 data-nosnippet>1036</a>            }
+<a href=#1037 id=1037 data-nosnippet>1037</a>            <span class="self">self</span>.advance();
+<a href=#1038 id=1038 data-nosnippet>1038</a>        }
+<a href=#1039 id=1039 data-nosnippet>1039</a>
+<a href=#1040 id=1040 data-nosnippet>1040</a>        <span class="prelude-val">Err</span>(JSError::SyntaxError(
+<a href=#1041 id=1041 data-nosnippet>1041</a>            <span class="string">"Unterminated block comment"</span>.to_string(),
+<a href=#1042 id=1042 data-nosnippet>1042</a>            Span::new(start, <span class="self">self</span>.position, start_line, start_column),
+<a href=#1043 id=1043 data-nosnippet>1043</a>        ))
+<a href=#1044 id=1044 data-nosnippet>1044</a>    }
+<a href=#1045 id=1045 data-nosnippet>1045</a>
+<a href=#1046 id=1046 data-nosnippet>1046</a>    <span class="doccomment">/// 次の文字を取得して位置を進める
+<a href=#1047 id=1047 data-nosnippet>1047</a>    </span><span class="kw">fn </span>advance(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; char {
+<a href=#1048 id=1048 data-nosnippet>1048</a>        <span class="kw">let </span>ch = <span class="self">self</span>.source[<span class="self">self</span>.position];
+<a href=#1049 id=1049 data-nosnippet>1049</a>        <span class="self">self</span>.position += <span class="number">1</span>;
+<a href=#1050 id=1050 data-nosnippet>1050</a>
+<a href=#1051 id=1051 data-nosnippet>1051</a>        <span class="kw">if </span>ch == <span class="string">'\n' </span>{
+<a href=#1052 id=1052 data-nosnippet>1052</a>            <span class="self">self</span>.line += <span class="number">1</span>;
+<a href=#1053 id=1053 data-nosnippet>1053</a>            <span class="self">self</span>.column = <span class="number">1</span>;
+<a href=#1054 id=1054 data-nosnippet>1054</a>        } <span class="kw">else </span>{
+<a href=#1055 id=1055 data-nosnippet>1055</a>            <span class="self">self</span>.column += <span class="number">1</span>;
+<a href=#1056 id=1056 data-nosnippet>1056</a>        }
+<a href=#1057 id=1057 data-nosnippet>1057</a>
+<a href=#1058 id=1058 data-nosnippet>1058</a>        ch
+<a href=#1059 id=1059 data-nosnippet>1059</a>    }
+<a href=#1060 id=1060 data-nosnippet>1060</a>
+<a href=#1061 id=1061 data-nosnippet>1061</a>    <span class="doccomment">/// 次の文字を覗き見る
+<a href=#1062 id=1062 data-nosnippet>1062</a>    </span><span class="kw">fn </span>peek(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;char&gt; {
+<a href=#1063 id=1063 data-nosnippet>1063</a>        <span class="kw">if </span><span class="self">self</span>.is_at_end() {
+<a href=#1064 id=1064 data-nosnippet>1064</a>            <span class="prelude-val">None
+<a href=#1065 id=1065 data-nosnippet>1065</a>        </span>} <span class="kw">else </span>{
+<a href=#1066 id=1066 data-nosnippet>1066</a>            <span class="prelude-val">Some</span>(<span class="self">self</span>.source[<span class="self">self</span>.position])
+<a href=#1067 id=1067 data-nosnippet>1067</a>        }
+<a href=#1068 id=1068 data-nosnippet>1068</a>    }
+<a href=#1069 id=1069 data-nosnippet>1069</a>
+<a href=#1070 id=1070 data-nosnippet>1070</a>    <span class="doccomment">/// n文字先を覗き見る（ｷｬｰ！ﾍﾝﾀｲ！）
+<a href=#1071 id=1071 data-nosnippet>1071</a>    </span><span class="kw">fn </span>peek_ahead(<span class="kw-2">&amp;</span><span class="self">self</span>, n: usize) -&gt; <span class="prelude-ty">Option</span>&lt;char&gt; {
+<a href=#1072 id=1072 data-nosnippet>1072</a>        <span class="kw">let </span>pos = <span class="self">self</span>.position + n;
+<a href=#1073 id=1073 data-nosnippet>1073</a>        <span class="kw">if </span>pos &gt;= <span class="self">self</span>.source.len() {
+<a href=#1074 id=1074 data-nosnippet>1074</a>            <span class="prelude-val">None
+<a href=#1075 id=1075 data-nosnippet>1075</a>        </span>} <span class="kw">else </span>{
+<a href=#1076 id=1076 data-nosnippet>1076</a>            <span class="prelude-val">Some</span>(<span class="self">self</span>.source[pos])
+<a href=#1077 id=1077 data-nosnippet>1077</a>        }
+<a href=#1078 id=1078 data-nosnippet>1078</a>    }
+<a href=#1079 id=1079 data-nosnippet>1079</a>
+<a href=#1080 id=1080 data-nosnippet>1080</a>    <span class="doccomment">/// 期待する文字と一致する場合に位置を進める
+<a href=#1081 id=1081 data-nosnippet>1081</a>    </span><span class="kw">fn </span>match_char(<span class="kw-2">&amp;mut </span><span class="self">self</span>, expected: char) -&gt; bool {
+<a href=#1082 id=1082 data-nosnippet>1082</a>        <span class="kw">if </span><span class="self">self</span>.peek() == <span class="prelude-val">Some</span>(expected) {
+<a href=#1083 id=1083 data-nosnippet>1083</a>            <span class="self">self</span>.advance();
+<a href=#1084 id=1084 data-nosnippet>1084</a>            <span class="bool-val">true
+<a href=#1085 id=1085 data-nosnippet>1085</a>        </span>} <span class="kw">else </span>{
+<a href=#1086 id=1086 data-nosnippet>1086</a>            <span class="bool-val">false
+<a href=#1087 id=1087 data-nosnippet>1087</a>        </span>}
+<a href=#1088 id=1088 data-nosnippet>1088</a>    }
+<a href=#1089 id=1089 data-nosnippet>1089</a>
+<a href=#1090 id=1090 data-nosnippet>1090</a>    <span class="doccomment">/// `u` の直後から4桁の16進数を読み取り、対応する文字を返す。
+<a href=#1091 id=1091 data-nosnippet>1091</a>    /// 呼び出し側が `\` と `u` を消費済みであることに依存する。
+<a href=#1092 id=1092 data-nosnippet>1092</a>    </span><span class="kw">fn </span>read_unicode_escape(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;char&gt; {
+<a href=#1093 id=1093 data-nosnippet>1093</a>        <span class="kw">let </span><span class="kw-2">mut </span>code = <span class="number">0u32</span>;
+<a href=#1094 id=1094 data-nosnippet>1094</a>        <span class="kw">for _ in </span><span class="number">0</span>..<span class="number">4 </span>{
+<a href=#1095 id=1095 data-nosnippet>1095</a>            <span class="kw">let </span>h = <span class="self">self</span>.peek()<span class="question-mark">?</span>.to_digit(<span class="number">16</span>)<span class="question-mark">?</span>;
+<a href=#1096 id=1096 data-nosnippet>1096</a>            <span class="self">self</span>.advance();
+<a href=#1097 id=1097 data-nosnippet>1097</a>            code = code * <span class="number">16 </span>+ h;
+<a href=#1098 id=1098 data-nosnippet>1098</a>        }
+<a href=#1099 id=1099 data-nosnippet>1099</a>        <span class="prelude-val">Some</span>(char::from_u32(code).unwrap_or(<span class="string">'\u{FFFD}'</span>))
+<a href=#1100 id=1100 data-nosnippet>1100</a>    }
+<a href=#1101 id=1101 data-nosnippet>1101</a>
+<a href=#1102 id=1102 data-nosnippet>1102</a>    <span class="doccomment">/// ソースコードの終端に達しているか
+<a href=#1103 id=1103 data-nosnippet>1103</a>    </span><span class="kw">fn </span>is_at_end(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#1104 id=1104 data-nosnippet>1104</a>        <span class="self">self</span>.position &gt;= <span class="self">self</span>.source.len()
+<a href=#1105 id=1105 data-nosnippet>1105</a>    }
+<a href=#1106 id=1106 data-nosnippet>1106</a>
+<a href=#1107 id=1107 data-nosnippet>1107</a>    <span class="doccomment">/// 現在の位置のSpanを取得
+<a href=#1108 id=1108 data-nosnippet>1108</a>    </span><span class="kw">fn </span>current_span(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; Span {
+<a href=#1109 id=1109 data-nosnippet>1109</a>        Span::new(<span class="self">self</span>.position, <span class="self">self</span>.position, <span class="self">self</span>.line, <span class="self">self</span>.column)
+<a href=#1110 id=1110 data-nosnippet>1110</a>    }
+<a href=#1111 id=1111 data-nosnippet>1111</a>}
+<a href=#1112 id=1112 data-nosnippet>1112</a>
+<a href=#1113 id=1113 data-nosnippet>1113</a><span class="doccomment">/// `/` が現在の値式の続き (除算) であるか、正規表現/コメントの開始かを
+<a href=#1114 id=1114 data-nosnippet>1114</a>/// 直前の文字から判定する。値の終端になりうる文字の直後は除算。
+<a href=#1115 id=1115 data-nosnippet>1115</a></span><span class="kw">fn </span>is_slash_continuation(prev: char) -&gt; bool {
+<a href=#1116 id=1116 data-nosnippet>1116</a>    prev.is_ascii_alphanumeric()
+<a href=#1117 id=1117 data-nosnippet>1117</a>        || prev == <span class="string">'_'
+<a href=#1118 id=1118 data-nosnippet>1118</a>        </span>|| prev == <span class="string">'$'
+<a href=#1119 id=1119 data-nosnippet>1119</a>        </span>|| <span class="macro">matches!</span>(prev, <span class="string">')' </span>| <span class="string">']' </span>| <span class="string">'}' </span>| <span class="string">'\'' </span>| <span class="string">'"' </span>| <span class="string">'`' </span>| <span class="string">'.'</span>)
+<a href=#1120 id=1120 data-nosnippet>1120</a>}
 </code></pre></div></section></main></body></html>
