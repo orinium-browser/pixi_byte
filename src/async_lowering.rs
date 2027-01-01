@@ -3315,6 +3315,40 @@ fn terminated(block: &str) -> String {
     }
 }
 
+/// Last token of the statement that starts at `start` in an `else` arm.
+///
+/// Unlike `scan_statement`, this follows a whole `if`/`else` chain and does not
+/// include the enclosing block's closing brace.
+fn else_statement_end(tokens: &[Token], start: usize) -> Option<usize> {
+    match tokens.get(start)?.kind {
+        TokenKind::LeftBrace => matching_brace(tokens, start),
+        TokenKind::If => {
+            let open = start + 1;
+            if !matches!(tokens.get(open)?.kind, TokenKind::LeftParen) {
+                return None;
+            }
+            let close = matching_paren(tokens, open)?;
+            let then_end = else_statement_end(tokens, close + 1)?;
+            match tokens.get(then_end + 1).map(|t| &t.kind) {
+                Some(TokenKind::Else) => else_statement_end(tokens, then_end + 2),
+                _ => Some(then_end),
+            }
+        }
+        TokenKind::While | TokenKind::For | TokenKind::Switch | TokenKind::Try | TokenKind::Do => {
+            None
+        }
+        _ => {
+            let scan = scan_statement(tokens, start);
+            if scan.end < tokens.len() && scan.semicolon {
+                Some(scan.end)
+            } else {
+                let last = scan.end.min(tokens.len()).checked_sub(1)?;
+                (last >= start).then_some(last)
+            }
+        }
+    }
+}
+
 /// Lowers `if (c) try { ... await ... } catch (e) { ... } else E`.
 ///
 /// The try is an `if` branch, so the whole `if` becomes the branch structure:
@@ -3391,8 +3425,11 @@ fn lower_if_body_try(
     let mut after_if = cursor;
     if matches!(tokens.get(cursor).map(|t| &t.kind), Some(TokenKind::Else)) {
         let start = cursor + 1;
-        let last = scan_statement(tokens, start).end;
-        if last >= tokens.len() {
+        if start >= tokens.len() {
+            return None;
+        }
+        let last = else_statement_end(tokens, start)?;
+        if last < start || last >= tokens.len() {
             return None;
         }
         else_text = Some(&body[byte_at[tokens[start].span.start]..byte_at[tokens[last].span.end]]);
@@ -4618,5 +4655,47 @@ mod await_expression_shapes {
             lowered.contains(".then("),
             "template await not lowered: {lowered}"
         );
+    }
+
+    fn assert_lowers_and_parses(source: &str) -> String {
+        let lowered = lower_async_await(source);
+        assert_ne!(lowered, source);
+        assert!(!lowered.contains("await "), "await left in: {lowered}");
+        let parsed = crate::Parser::new(crate::Lexer::new(&lowered))
+            .and_then(|mut parser| parser.parse().map(|_| ()));
+        assert!(
+            parsed.is_ok(),
+            "lowered output does not parse: {parsed:?}\n{lowered}"
+        );
+        lowered
+    }
+
+    #[test]
+    fn if_try_catch_else_keeps_braces_balanced() {
+        let source = "async function f(N,g,b,c,p,w,e,H){try{let b2=window,c2=p=>{pHz(N,p,g)}; if(b.getDataPromise)try{var h=e(await w(b.getDataPromise()));pHz(N,h,g)}catch(p){e();if(!g.recoverFromDataPromiseError)throw p;e(await w(g.recoverFromDataPromiseError(N)))}else{var H2=H;if(H2)e(await w(H2));else if(b.getInitialData){let p=b.getInitialData();b.getInitialData=void 0;pHz(N,p,g)}else b.loadInitialData=c2}}finally{w()}}";
+        let lowered = assert_lowers_and_parses(source);
+        assert!(lowered.contains("else if(b.getInitialData)"));
+    }
+
+    #[test]
+    fn unbraced_else_statement_ends_before_enclosing_brace() {
+        let no_semicolon = assert_lowers_and_parses(
+            "async function f(c){ if(c) try{ await a() }catch(e){} else foo() }",
+        );
+        assert!(no_semicolon.contains("if (!(c)) { foo()"));
+
+        let with_semicolon = assert_lowers_and_parses(
+            "async function f(c){ if(c) try{ await a() }catch(e){} else foo(); after(); }",
+        );
+        assert!(with_semicolon.contains("if (!(c)) { foo(); after();"));
+    }
+
+    #[test]
+    fn unbraced_else_if_chain_stays_in_else_branch() {
+        let lowered = assert_lowers_and_parses(
+            "async function f(c,d){ if(c) try{ await a() }catch(e){} else if (d) foo(); else bar(); after(); }",
+        );
+        assert!(lowered.contains("if (!(c)) { if (d) foo(); else bar(); after();"));
+        assert!(!lowered.contains("function() { else"));
     }
 }
