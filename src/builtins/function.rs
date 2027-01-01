@@ -90,6 +90,43 @@ fn function_apply(
     vm.call(func, this_arg, call_args_vec)
 }
 
+fn function_to_string(
+    _vm: &mut crate::vm::VM,
+    args: Vec<JSValue>,
+) -> crate::error::JSResult<JSValue> {
+    let Some(receiver) = args.first() else {
+        return Err(function_to_string_type_error());
+    };
+    let text = match receiver.kind() {
+        JsValueKind::Function => {
+            let data = receiver.as_function().unwrap();
+            let name = data
+                .name
+                .map(|id| data.chunk.intern.borrow().name(id).to_string())
+                .unwrap_or_default();
+            if !data.chunk.class_constructor {
+                format!("function {name}() {{ [native code] }}")
+            } else if name.is_empty() {
+                "class {}".to_string()
+            } else {
+                format!("class {name} {{}}")
+            }
+        }
+        JsValueKind::ArrowFunction => "() => { [native code] }".to_string(),
+        JsValueKind::NativeFunction | JsValueKind::BoundFunction => {
+            "function () { [native code] }".to_string()
+        }
+        _ => return Err(function_to_string_type_error()),
+    };
+    Ok(JSValue::from_string(text))
+}
+
+fn function_to_string_type_error() -> crate::error::JSError {
+    crate::error::JSError::TypeError(
+        "Function.prototype.toString requires that 'this' be a Function".to_string(),
+    )
+}
+
 fn function_bind(
     _vm: &mut crate::vm::VM,
     mut args: Vec<JSValue>,
@@ -170,6 +207,10 @@ pub fn install(global: &Rc<RefCell<JSObject>>) -> Rc<RefCell<JSObject>> {
     proto.set(
         "bind".to_string(),
         JSValue::from_native_function(function_bind),
+    );
+    proto.set(
+        "toString".to_string(),
+        JSValue::from_native_function(function_to_string),
     );
     let fn_proto = Rc::new(RefCell::new(proto));
     fn_ctor.set(

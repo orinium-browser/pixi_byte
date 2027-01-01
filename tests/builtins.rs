@@ -1212,3 +1212,20 @@ fn unary_plus_coerces_to_number() {
     assert_eq!(engine.eval("+'12'").unwrap(), JSValue::from_number(12.0));
     assert_eq!(engine.eval("+true").unwrap(), JSValue::from_number(1.0));
 }
+
+#[test]
+fn function_prototype_to_string_reports_class_and_function() {
+    let mut engine = JSEngine::new();
+    let result = engine
+        .eval(
+            r#"
+            var classText = (class{}).toString();
+            var namedText = (class Named {}).toString();
+            var functionText = (function f(){}).toString();
+            /\bclass\b/.test(classText) && /^class Named\b/.test(namedText)
+                && /^function f\b/.test(functionText);
+            "#,
+        )
+        .unwrap();
+    assert_eq!(result, JSValue::from_bool(true));
+}
