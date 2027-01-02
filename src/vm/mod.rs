@@ -22,6 +22,8 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 struct Job {
     callback: JSValue,
@@ -203,6 +205,9 @@ pub struct VM {
     /// and cannot capture closures, so host state (e.g. the DOM tree) is accessed
     /// from native functions through this slot via `downcast_ref`.
     pub host: Option<Rc<RefCell<dyn Any>>>,
+    /// Optional flag checked by the bytecode loop so the host can interrupt a
+    /// running script (for example when a worker is terminated).
+    interrupt_flag: Option<Arc<AtomicBool>>,
     /// 現在の [[Construct]] 操作における newTarget。
     /// ネイティブコンストラクタから `vm.current_new_target()` で読み取る。
     construct_new_target: JSValue,
@@ -311,6 +316,7 @@ impl VM {
             callable_object_sweep_at: CALLABLE_OBJECT_SWEEP_FLOOR,
             native_arg_count: None,
             host: None,
+            interrupt_flag: None,
             construct_new_target: JSValue::undefined(),
             jobs: VecDeque::new(),
             last_checkpoint_jobs: 0,
@@ -324,6 +330,18 @@ impl VM {
 
     /// Global object that backs the `import.meta` expression.
     pub const IMPORT_META_GLOBAL: &str = "__pixi_import_meta";
+
+    /// Sets a shared flag the bytecode loop checks for interruption.
+    pub fn set_interrupt_flag(&mut self, flag: Option<Arc<AtomicBool>>) {
+        self.interrupt_flag = flag;
+    }
+
+    /// Whether the configured interrupt flag is currently set.
+    pub fn interrupt_requested(&self) -> bool {
+        self.interrupt_flag
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::Relaxed))
+    }
 
     /// Points `import.meta.url` at `url` for the script about to be evaluated.
     ///
@@ -787,6 +805,9 @@ impl VM {
         let trace_opcodes = census_every != 0 || opcode_limit != 0;
 
         while pc < vm_code.len() {
+            if self.interrupt_requested() {
+                return Err(JSError::InternalError("execution interrupted".to_string()));
+            }
             let opcode = &vm_code[pc];
             pc += 1;
             self.current_pc = pc - 1;
